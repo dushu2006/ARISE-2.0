@@ -53,7 +53,7 @@ function screenRecipients(s) {
 }
 
 function available(s) {
-  return s.profiles.some(p => !s.localOnly || require('./ai').local(p.url))
+  return eligibleProfiles(s,false).length > 0
 }
 
 function observation(old, now) {

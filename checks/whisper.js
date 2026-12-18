@@ -9,21 +9,23 @@ async function check() {
     stdio: 'inherit',
     timeout: 240000
   })
-  const wav = execFileSync('powershell.exe', ['-NoProfile', '-Command', `
+  const raw = execFileSync('powershell.exe', ['-NoProfile', '-Command', `
     $ErrorActionPreference='Stop'
     Add-Type -AssemblyName System.Speech
     $s=[System.Speech.Synthesis.SpeechSynthesizer]::new()
     $m=[IO.MemoryStream]::new()
     $f=[System.Speech.AudioFormat.SpeechAudioFormatInfo]::new(16000,[System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen,[System.Speech.AudioFormat.AudioChannel]::Mono)
-    $s.SetOutputToWaveStream($m,$f)
+    $s.SetOutputToAudioStream($m,$f)
     $s.Speak('Please increase the brightness of my laptop screen.')
     $s.SetOutputToNull()
     [Convert]::ToBase64String($m.ToArray())
   `], {
     encoding: 'utf8'
   })
+  const pcm = Buffer.from(raw.trim(), 'base64')
+  const wav = require('../app/media').wav([new Int16Array(pcm.buffer,pcm.byteOffset,pcm.length/2)],pcm.length/2)
   const form = new FormData()
-  form.set('file', new Blob([Buffer.from(wav.trim(), 'base64')], {
+  form.set('file', new Blob([wav], {
     type: 'audio/wav'
   }), 'test.wav')
   form.set('response_format', 'json')

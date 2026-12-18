@@ -177,35 +177,6 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     }
   }
 
-  function wav(parts, count) {
-    const b = new Uint8Array(44 + count * 2),
-      d = new DataView(b.buffer)
-    for (const [i, s] of [
-        [0, 'RIFF'],
-        [8, 'WAVEfmt '],
-        [36, 'data']
-      ]) b.set(new TextEncoder().encode(s), i)
-    for (const [i, n] of [
-        [4, b.length - 8],
-        [16, 16],
-        [24, 16000],
-        [28, 32000],
-        [40, b.length - 44]
-      ]) d.setUint32(i, n, true)
-    for (const [i, n] of [
-        [20, 1],
-        [22, 1],
-        [32, 2],
-        [34, 16]
-      ]) d.setUint16(i, n, true)
-    const out = new Int16Array(b.buffer, 44);
-    let off = 0
-    for (const x of parts) {
-      out.set(x, off);
-      off += x.length
-    }
-    return b
-  }
   async function capture({
     mode,
     sampleRate=16000, microphone,
@@ -310,3 +281,34 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     capture
   }
 }
+
+function wav(parts, count) {
+  const b = new Uint8Array(44 + count * 2),
+    d = new DataView(b.buffer)
+  for (const [i, s] of [
+      [0, 'RIFF'],
+      [8, 'WAVEfmt '],
+      [36, 'data']
+    ]) b.set(new TextEncoder().encode(s), i)
+  for (const [i, n] of [
+      [4, b.length - 8],
+      [16, 16],
+      [24, 16000],
+      [28, 32000],
+      [40, b.length - 44]
+    ]) d.setUint32(i, n, true)
+  for (const [i, n] of [
+      [20, 1],
+      [22, 1],
+      [32, 2],
+      [34, 16]
+    ]) d.setUint16(i, n, true)
+  const out = new Int16Array(b.buffer, 44);
+  let off = 0
+  for (const x of parts) {
+    out.set(x, off);
+    off += x.length
+  }
+  return b
+}
+if(typeof module!=='undefined')module.exports={wav}
