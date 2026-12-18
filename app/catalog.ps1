@@ -1,7 +1,7 @@
 $items = @()
-function Add-Exe($name,$file,$alias='') {
+function Add-Exe($name,$file,$alias='',$known=$false) {
  if ($file -and ($file -match '^[A-Za-z]:\\.*\.exe$') -and (Test-Path -LiteralPath $file -PathType Leaf)) {
-   [pscustomobject]@{name=$name;path=$file;alias=$alias}
+   [pscustomobject]@{name=$name;path=$file;alias=$alias;known=$known}
  }
 }
 if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
@@ -18,21 +18,21 @@ foreach ($root in @('HKCU:\Software','HKLM:\Software','HKLM:\Software\WOW6432Nod
 }
 foreach($root in @($env:ProgramFiles,${env:ProgramFiles(x86)},$env:LOCALAPPDATA)){
  if (!$root){continue}
- $items += Add-Exe 'Google Chrome' "$root\Google\Chrome\Application\chrome.exe" 'chrome'
- $items += Add-Exe 'Microsoft Edge' "$root\Microsoft\Edge\Application\msedge.exe" 'edge'
- $items += Add-Exe 'Visual Studio Code' "$root\Microsoft VS Code\Code.exe" 'code'
- $items += Add-Exe 'Visual Studio Code' "$root\Programs\Microsoft VS Code\Code.exe" 'vscode'
- $items += Add-Exe 'Antigravity' "$root\Programs\Antigravity\Antigravity.exe"
- $items += Add-Exe 'DaVinci Resolve' "$root\Blackmagic Design\DaVinci Resolve\Resolve.exe"
+ $items += Add-Exe 'Google Chrome' "$root\Google\Chrome\Application\chrome.exe" 'chrome' -known $true
+ $items += Add-Exe 'Microsoft Edge' "$root\Microsoft\Edge\Application\msedge.exe" 'edge' -known $true
+ $items += Add-Exe 'Visual Studio Code' "$root\Microsoft VS Code\Code.exe" 'code' -known $true
+ $items += Add-Exe 'Visual Studio Code' "$root\Programs\Microsoft VS Code\Code.exe" 'vscode' -known $true
+ $items += Add-Exe 'Antigravity' "$root\Programs\Antigravity\Antigravity.exe" -known $true
+ $items += Add-Exe 'DaVinci Resolve' "$root\Blackmagic Design\DaVinci Resolve\Resolve.exe" -known $true
  foreach($folder in @('Microsoft Office\root\Office16','Microsoft Office\Office16')){
-   $items += Add-Exe 'Word' "$root\$folder\WINWORD.EXE"
-   $items += Add-Exe 'Excel' "$root\$folder\EXCEL.EXE"
-   $items += Add-Exe 'PowerPoint' "$root\$folder\POWERPNT.EXE"
+   $items += Add-Exe 'Word' "$root\$folder\WINWORD.EXE" -known $true
+   $items += Add-Exe 'Excel' "$root\$folder\EXCEL.EXE" -known $true
+   $items += Add-Exe 'PowerPoint' "$root\$folder\POWERPNT.EXE" -known $true
  }
 }
-$items += Add-Exe 'Explorer' "$env:SystemRoot\explorer.exe"
-$items += Add-Exe 'Calculator' "$env:SystemRoot\System32\calc.exe"
-$items += Add-Exe 'Notepad' "$env:SystemRoot\System32\notepad.exe"
-$items += Add-Exe 'Paint' "$env:SystemRoot\System32\mspaint.exe"
+$items += Add-Exe 'Explorer' "$env:SystemRoot\explorer.exe" -known $true
+$items += Add-Exe 'Calculator' "$env:SystemRoot\System32\calc.exe" -known $true
+$items += Add-Exe 'Notepad' "$env:SystemRoot\System32\notepad.exe" -known $true
+$items += Add-Exe 'Paint' "$env:SystemRoot\System32\mspaint.exe" -known $true
 $items += Add-Exe 'Task Manager' "$env:SystemRoot\System32\Taskmgr.exe"
 ConvertTo-Json -InputObject @($items | Where-Object {$_ -and $_.name} | Sort-Object name) -Compress

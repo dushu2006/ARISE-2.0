@@ -291,6 +291,8 @@ function draw() {
       panel(h('Privacy and learning'), f('localOnly',
           'Offline mode · no online AI, research or website commands', 'checkbox'), p(
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
+        f('quickLaunch', 'Open recognized apps without asking in Gemini Live', 'checkbox'),
+        p('Applies to direct launches and repeats of common apps at known installation paths. Other actions keep their own review settings.'),
         f('vision', 'Allow on-demand screen analysis by a vision profile', 'checkbox'), p(
           'A full display image is sent to the selected vision model. Select a local profile for private work.'
         ), f('liveVision', 'Allow Gemini Live screen requests without asking', 'checkbox'), p(

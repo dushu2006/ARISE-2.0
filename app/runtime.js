@@ -180,6 +180,7 @@ class Runtime {
       controller,
       signal,
       source,
+      origin: source,
       s,
       history: this.store.history(12),
       memory: s.history ? this.store.get('memory', []) : [],
@@ -386,6 +387,11 @@ class Runtime {
       signal,
       target: t
     } = j
+    // Pin the resolved executable so a catalog refresh cannot redirect a reviewed action.
+    if (a === 'open' && s.quickLaunch && j.directStep === step &&
+        (mode === 'live' || (mode === 'repeat' && ['direct', 'live'].includes(j.origin)))) {
+      step.selected = await this.win.resolveKnown(v, s.manual, signal)
+    }
     if (a === 'vision') {
       const recipients = screenRecipients(s)
       const explicit = j.directStep === step && !j.dynamic
@@ -397,7 +403,7 @@ class Runtime {
           (live ? '\n\nGemini receives the answer. Session permission ends when you end voice.' : '')
         await this.consent(j, detail, live)
       }
-    } else if (needsApproval(step, mode)) {
+    } else if (!(a === 'open' && step.selected) && needsApproval(step, mode)) {
       const detail = a === 'message' ? 'Send in WhatsApp Desktop to ' + v.contact + '?\n\n' + v.text : a +
         ' · ' + (typeof v === 'string' ? v : JSON.stringify(v)) + '\n' + (interactive.has(a) ? 'Target: ' + (t
           ?.title || 'none') : '')
@@ -472,7 +478,7 @@ class Runtime {
       case 'open': {
         if (s.localOnly && v === 'browser') throw Error(
           'Offline mode blocks web navigation. Launch a named browser instead.')
-        const result = await this.win.launch(v, s.manual, signal);
+        const result = await this.win.launch(v, s.manual, signal, undefined, step.selected);
         if (result.includes('could not confirm')) j.unsafe = true
         return result
       }

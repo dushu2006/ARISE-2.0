@@ -75,13 +75,23 @@ function matchApp(list, query) {
   const clean = s => normalize(s).replace(/\.exe$/, '')
   for (const term of new Set([wanted, name])) {
     const exact = list.filter(item => [clean(item.name), clean(item.alias || '')].includes(term))
-    if (exact.length) return exact.find(i => i.manual) || exact.find(i => i.path) || exact[0]
+    if (exact.length) return exact.find(i => i.manual) || exact.find(i => i.known) || exact.find(i => i.path) || exact[0]
   }
   if (name.length < 3) return
   const matches = list.filter(i => clean(i.name).includes(wanted))
   if (matches.length === 1) return matches[0]
   if (matches.length > 1) throw Error('Choose an exact application name: ' + matches.slice(0, 5).map(i => i.name)
     .join(', '))
+}
+
+// Registry entries, manual aliases and substring matches never qualify.
+function knownApp(catalog, manual, query) {
+  const name = normalize(query).replace(/\.exe$/, '')
+  if (!name || manual.some(m => normalize(m.name).replace(/\.exe$/, '') === name)) return
+  const wanted = Object.hasOwn(aliases, name) ? aliases[name] : name
+  if (manual.some(m => normalize(m.name).replace(/\.exe$/, '') === wanted)) return
+  return catalog.find(i => i.known === true && i.path && !i.manual &&
+    [name, wanted].includes(normalize(i.name)))
 }
 
 function desktop(electron) {
@@ -237,7 +247,12 @@ function desktop(electron) {
     videos: 'videos',
     home: 'home'
   }
-  async function launch(query, manual, signal, url) {
+  async function resolveKnown(query, manual, signal) {
+    if (!catalog.length) await scan()
+    signal.throwIfAborted()
+    return knownApp(catalog, manual, query)
+  }
+  async function launch(query, manual, signal, url, selected) {
     const name = normalize(query).replace(/ folder$/, '')
     if (Object.hasOwn(folders, name)) {
       const error = await shell.openPath(app.getPath(folders[name]));
@@ -252,7 +267,7 @@ function desktop(electron) {
       ...a,
       manual: true
     })), ...catalog]
-    let item = matchApp(list(), name)
+    let item = selected || matchApp(list(), name)
     if (!item) {
       await scan();
       item = matchApp(list(), name)
@@ -388,6 +403,7 @@ function desktop(electron) {
     target,
     inspect,
     scan,
+    resolveKnown,
     launch,
     dispatch,
     capture,
@@ -399,6 +415,7 @@ function desktop(electron) {
 module.exports = {
   desktop,
   matchApp,
+  knownApp,
   ps,
   exe
 }

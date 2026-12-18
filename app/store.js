@@ -18,6 +18,7 @@ const defaults = {
   wake: false,
   microphone: '',
   reviewSpeech: false,
+  quickLaunch: true,
   startup: false,
   autoHide: true,
   volume: 0.9,

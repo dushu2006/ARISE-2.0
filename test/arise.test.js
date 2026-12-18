@@ -574,3 +574,40 @@ test('Ending voice during review blocks the pending capture', async t => {
   assert.match(await rt.run('screen review', 'live', null, session), /Stopped/)
   assert.deepEqual(actions, [])
 })
+
+test('Live Chrome launch and repeat use the exact recognized executable without a popup', async t => {
+  const {rt, store, requests} = mock(t)
+  const {knownApp} = require('../app/windows')
+  const chrome = {name:'Google Chrome', known:true, path:'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'}
+  rt.win.resolveKnown = (q, manual) => knownApp([chrome], manual, q)
+  let launched = 0
+  rt.win.launch = async (q, manual, signal, url, selected) => {
+    assert.equal(selected, chrome)
+    assert.equal(url, undefined)
+    launched++
+    return 'Active window matches Google Chrome.'
+  }
+  await rt.run('open chrome','live')
+  await rt.run('again','live')
+  assert.equal(launched,2)
+  assert.equal(requests.length,0)
+  store.set('settings',{...store.settings(),quickLaunch:false})
+  assert.match(await rt.run('open Google Chrome','live'), /Declined/)
+  assert.equal(launched,2)
+})
+
+test('Quick launch does not cover aliases registered by users, fuzzy matches or automation', async t => {
+  const {rt, store, requests, actions} = mock(t)
+  const {knownApp} = require('../app/windows')
+  const list = [{name:'Google Chrome',path:'chrome.exe',known:true},{name:'Custom',path:'custom.exe'}]
+  rt.win.resolveKnown = (q, manual) => knownApp(list,manual,q)
+  for(const q of ['open chrom','open custom','open chrome --flag']) await rt.run(q,'live')
+  await rt.run('open chrome','timer')
+  await rt.run('open chrome','model')
+  store.learn('browser task',['open chrome'],true)
+  await rt.run('run skill browser task','live')
+  store.set('settings',{...store.settings(),manual:[{name:'Chrome',path:'custom.exe'}]})
+  await rt.run('open chrome','live')
+  assert.equal(requests.length,7)
+  assert.deepEqual(actions,[])
+})

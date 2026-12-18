@@ -330,7 +330,7 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech'
+      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
@@ -357,7 +357,7 @@ function settings(values) {
     rt.last = null;
     rt.abort()
   }
-  if (next.localOnly !== s.localOnly || next.vision !== s.vision || next.liveVision !== s.liveVision ||
+  if (next.quickLaunch !== s.quickLaunch || next.localOnly !== s.localOnly || next.vision !== s.vision || next.liveVision !== s.liveVision ||
     next.display !== s.display || next.allowFallback !== s.allowFallback) {
     rt.abort()
   }
@@ -656,6 +656,25 @@ async function smokeTest() {
   win.inspect()
   const scanned = await win.scan()
   assert(scanned.some(a => a.name === 'Explorer'))
+  const selected = await win.resolveKnown('notepad', [], new AbortController().signal)
+  assert.equal(path.basename(selected.path).toLowerCase(), 'notepad.exe')
+  console.log('ARISE_CHECK known application resolved without launching')
+  const chrome = await win.resolveKnown('chrome', [], new AbortController().signal)
+  if (chrome) {
+    assert.equal(path.basename(chrome.path).toLowerCase(), 'chrome.exe')
+    const probe = new Runtime({
+      store, emit, win: {
+        target: () => null, resolveKnown: win.resolveKnown,
+        launch: async (name, manual, signal, url, selected) => {
+          assert.equal(selected.path, chrome.path)
+          return 'Matched Chrome'
+        }
+      },
+      ask: async () => { throw Error('Unexpected review for a recognized Chrome install') }
+    })
+    assert.equal(await probe.run('open chrome', 'live'), 'Matched Chrome')
+    console.log('ARISE_CHECK Live Chrome request reached launch with no approval dialog')
+  }
   console.log('ARISE_CHECK encrypted database, native Windows foreground lookup and catalog')
   home.show()
   for (const tab of ['settings', 'models', 'apps', 'tasks', 'skills', 'memory', 'chat']) {
