@@ -21,7 +21,17 @@ function Invoke-One($control){
  $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
 if ($q.op -eq 'whatsapp'){
- $app=Match-One (Get-Process -Name WhatsApp -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowHandle -ne 0}) 'Open WhatsApp Desktop and leave its window available. No keys were sent.'
+ $running=@(Get-Process -Name WhatsApp -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowHandle -ne 0})
+ if (!$running.Count) {
+   $appID=Match-One (Get-StartApps | Where-Object {$_.Name -eq 'WhatsApp' -and $_.AppID -like '5319275A.WhatsAppDesktop_*!App'}) 'Open WhatsApp Desktop once before using background messages.'
+   $null=Start-Process -FilePath "$env:SystemRoot\explorer.exe" -ArgumentList ('shell:AppsFolder\'+$appID.AppID) -WindowStyle Minimized
+   for($try=0;$try -lt 16;$try++){
+     Start-Sleep -Milliseconds 350
+     $running=@(Get-Process -Name WhatsApp -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowHandle -ne 0})
+     if ($running.Count){break}
+   }
+ }
+ $app=Match-One $running 'WhatsApp has no accessible window. No keys were sent.'
  $root=$AE::FromHandle($app.MainWindowHandle)
  $all=Snapshot $root
  $contact=[string]$q.contact
@@ -86,6 +96,42 @@ if ($q.op -eq 'read'){
      $body=$docs[0].GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
      if ($body -and $body.Length -le 60000) {$lines.Clear();$lines.Add($body);$complete=$true}
    } catch {}
+   if (!$complete) {
+     # Only scroll a single identified chat document. Never send global wheel or keyboard events.
+     try {
+       $scroll=$docs[0].GetCurrentPattern([Windows.Automation.ScrollPattern]::Pattern)
+       $original=$scroll.Current.VerticalScrollPercent
+       if($scroll.Current.VerticallyScrollable -and $original -ge 0){
+         $seen=New-Object 'System.Collections.Generic.List[string]'
+         $last=-1
+         try {
+           $scroll.SetScrollPercent(-1,0)
+           for($i=0;$i -lt 24;$i++){
+             Start-Sleep -Milliseconds 130
+             $pos=$scroll.Current.VerticalScrollPercent
+             if($pos -le $last -or ($i -eq 0 -and $pos -gt 0.1)){break}
+             $last=$pos
+             $visible=@((Snapshot $docs[0])|Where-Object {$_.Current.ControlType -eq [Windows.Automation.ControlType]::Text -and !$_.Current.IsPassword -and !$_.Current.IsOffscreen -and $_.Current.Name}|ForEach-Object {$_.Current.Name})
+             if (!$visible.Count){break}
+             $overlap=[Math]::Min($seen.Count,$visible.Count)
+             while($overlap -gt 0){
+               $same=$true
+               for($k=0;$k -lt $overlap;$k++){if($seen[$seen.Count-$overlap+$k] -cne $visible[$k]){$same=$false;break}}
+               if($same){break}
+               $overlap--
+             }
+             if ($i -gt 0 -and !$overlap){break}
+             for($k=$overlap;$k -lt $visible.Count;$k++){$seen.Add($visible[$k])}
+             if ($pos -ge 99.95){
+               if(($seen -join [Environment]::NewLine).Length -le 60000){$lines=$seen;$complete=$true}
+               break
+             }
+             $scroll.Scroll([Windows.Automation.ScrollAmount]::NoAmount,[Windows.Automation.ScrollAmount]::SmallIncrement)
+           }
+         } finally {$scroll.SetScrollPercent(-1,$original)}
+       }
+     }catch{$complete=$false}
+   }
  }
 }
 if ($q.op -eq 'followup'){

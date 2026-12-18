@@ -22,7 +22,7 @@ function mock(t){
 }
 for(const [q,expected] of Object.entries({
  'ARISE, open Chrome':'open','take SS':'screenshot','take a screenshot':'screenshot','open Brave':'open','open Antigravity':'open','new Gemini chat':'site',
- 'new ChatGPT chat':'site','turn on light mode':'model','open chrome and search for physics':'search',
+ 'new ChatGPT chat':'site','turn on light mode':'system','open chrome and search for physics':'chromeSearch',
  'Chrome open chesi YouTube lo Telugu songs search chey':'search','మళ్ళీ చేయి':'repeat','కిందికి స్క్రోల్ చేయి':'scroll',
  'Please make it a little smaller':'window','make it bigger':'window','Open VS Code':'open','Ctrl P':'model',
  'remind me in 10 minutes to return':'timer','after 3 minutes check the response':'delay','type delete everything':'type',
@@ -134,3 +134,11 @@ test('Stream assembly plus retry on a second key',async t=>{
  assert.equal(r,'Hello');assert.deepEqual(events,['Bearer a','Bearer b'])
 })
 
+test('All stock phrases reach their scoped shortcuts',()=>{
+ for(const [scope,items] of Object.entries(groups))for(const [phrase,k] of Object.entries(items)){
+   const step=route(phrase,scope)
+   assert.equal(step.value,k==='@newchat'?'gemini':k,scope+' '+phrase)
+ }
+ assert.equal(route('screen what went wrong').value,'what went wrong')
+ assert.equal(route('stay quiet for ten minutes').value,600000)
+})

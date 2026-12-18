@@ -29,6 +29,14 @@ jobs:
           }
       - run: npm run smoke
       - run: npm run dist
+      - name: Exercise packaged Windows app
+        shell: powershell
+        run: |
+          $exe=(Resolve-Path 'dist/win-unpacked/ARISE.exe').Path
+          $proc=Start-Process -FilePath $exe -ArgumentList '--smoke' -PassThru
+          if(!$proc.WaitForExit(70000)){ $proc.Kill(); throw 'Packaged smoke timed out' }
+          if($proc.ExitCode -ne 0){ throw "Packaged smoke failed with $($proc.ExitCode)" }
+          Get-FileHash 'dist/*.exe' -Algorithm SHA256 | Format-List
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: ARISE-Windows-x64

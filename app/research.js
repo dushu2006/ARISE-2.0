@@ -30,7 +30,12 @@ function browser({BrowserWindow,session}){
   }finally{clearTimeout(timer);signal.removeEventListener('abort',close);close()}
  }
  const extract="(document.querySelector('article,main,[role=main]')||document.body).innerText.replace(/\\s+/g,' ').slice(0,7000)"
- async function research(topic,signal){
+ async function video(query,signal){
+  const link=await visit('https://www.youtube.com/results?search_query='+encodeURIComponent(query),"new Promise(resolve=>{let tries=0;const timer=setInterval(()=>{const a=document.querySelector('ytd-video-renderer a#video-title[href*=watch]');if(a||++tries>15){clearInterval(timer);resolve(a?.href)}},300)})",signal)
+  if(!link||!link.startsWith('https://www.youtube.com/watch?'))throw Error('No playable result found. Try search YouTube for '+query)
+  return link
+ }
+ async function research(topic,signal,phrase){
   const direct=publicUrl(topic)
   let links=direct?[{url:topic,title:new URL(topic).hostname}]:[]
   for(const engine of ['https://html.duckduckgo.com/html/?q=','https://www.google.com/search?q=']){
@@ -41,12 +46,13 @@ function browser({BrowserWindow,session}){
     }catch{signal.throwIfAborted()}
   }
   if(!links.length)throw Error('No accessible search results. Try “search Google for '+topic.slice(0,80)+'” or research a direct HTTPS link.')
-  const pages=await Promise.all(links.map(async l=>{try{return{...l,text:await visit(l.url,extract,signal)}}catch{return null}}))
+  const pages=await Promise.all(links.map(async l=>{try{return{...l,text:await visit(l.url,phrase?"(()=>{const s=document.body.innerText;const i=Math.max(0,s.toLowerCase().indexOf("+JSON.stringify(phrase)+"));return s.slice(Math.max(0,i-2400),i+6000)})()":extract,signal)}}catch{return null}}))
   signal.throwIfAborted()
   const readable=pages.filter(p=>p&&p.text.length>80&&!/verify you are human|enable javascript to continue|checking your browser/i.test(p.text))
   if(!readable.length)throw Error('The pages were blocked or unreadable. I cannot verify an answer.')
   return readable
  }
+ research.video=video
  return research
 }
 module.exports={publicUrl,browser}

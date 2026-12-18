@@ -8,7 +8,7 @@ const {Voice}=require('./voice'),{profile,complete,endpoints}=require('./ai')
 const {browser}=require('./research'),{groups,labels,validChord}=require('./catalog')
 const {escapeXml}=require('./files')
 const smoke=process.argv.includes('--smoke')
-const base=path.join(app.getPath('appData'),smoke?'ARISE2-Smoke':'ARISE2')
+const base=smoke?fs.mkdtempSync(path.join(app.getPath('temp'),'ARISE2-Smoke-')):path.join(app.getPath('appData'),'ARISE2')
 fs.mkdirSync(base,{recursive:true});app.setPath('userData',base)
 app.setAppUserModelId('dev.dushu.arise2')
 const root=path.join(app.getPath('documents'),'ARISE')
@@ -48,6 +48,7 @@ function bind(){
  register('Control+Alt+A',()=>home.isVisible()&&!home.isMinimized()?hideHome():showHome())
 }
 function emit(event,data){
+ if(smoke)return
  if(event==='spark'){
    const {x,y}=data
    spark.setBounds({x:x-22,y:y-22,width:44,height:44});spark.showInactive()
@@ -176,7 +177,12 @@ async function ipc(event,key,value){
  case 'move':if(Number.isFinite(value?.x)&&Number.isFinite(value?.y)){dragPos={x:Math.round(value.x),y:Math.round(value.y)};floating(true)}return
  case 'openSource':if(/^https:\/\/(?:support\.microsoft\.com|code\.visualstudio\.com|helpx\.adobe\.com|www\.blackmagicdesign\.com|support\.google\.com|help\.openai\.com)\//.test(value)&&!s.localOnly)return shell.openExternal(value);throw Error('Offline mode or unsupported documentation link.')
  case 'quit':app.quit();return
- case 'smoke':if(smoke)app.exit(value===true?0:1);return
+ case 'smoke':
+   if(smoke){
+     if(!value){app.exit(1);return}
+     setImmediate(()=>smokeTest().then(()=>app.exit(0)).catch(err=>{console.error(err);app.exit(1)}))
+   }
+   return
  }
  throw Error('Unknown request.')
 }
@@ -187,6 +193,31 @@ function make(role,options){
  w.setContentProtection(true)
  w.loadFile(html,{hash:role})
  return w
+}
+async function smokeTest(){
+ const assert=require('node:assert/strict')
+ store.set('smoke-test','test')
+ assert.equal(store.get('smoke-test'),'test')
+ win.inspect()
+ const scanned=await win.scan()
+ assert(scanned.some(a=>a.name==='Explorer'))
+ console.log('ARISE_CHECK encrypted database, native Windows foreground lookup and catalog')
+ home.show()
+ for(const tab of ['settings','models','apps','tasks','skills','memory','chat']){
+   const result=await home.webContents.executeJavaScript('navigate('+JSON.stringify(tab)+');document.querySelector("#heading").textContent')
+   assert(result)
+   console.log('ARISE_CHECK rendered '+result)
+ }
+ await new Promise(resolve=>setTimeout(resolve,350))
+ if(process.env.GITHUB_ACTIONS==='true'){
+   const image=await home.webContents.capturePage()
+   assert(!image.isEmpty())
+   console.log('ARISE_VIEW '+image.resize({width:660}).toJPEG(72).toString('base64'))
+ }
+ const sample=await rt.run('system status')
+ assert.match(sample,/logical processors/)
+ assert(store.history().some(x=>x.body===sample))
+ console.log('ARISE_CHECK local routing and readback')
 }
 function start(){
  if(process.platform!=='win32'){dialog.showErrorBox('ARISE','This build supports Windows x64 only.');return app.quit()}
@@ -220,7 +251,7 @@ function start(){
    tick=setInterval(()=>rt.tick().catch(e=>send(home,'error',e.message)),950)
    frontTick=setInterval(()=>win.target(),350)
  })
- if(smoke)setTimeout(()=>app.exit(1),25000)
+ if(smoke)setTimeout(()=>app.exit(1),55000)
  screen.on('display-removed',()=>{dragPos=null;floating()})
  screen.on('display-metrics-changed',()=>floating())
  powerMonitor.on('lock-screen',()=>{rt.abort();voice.reset();emit('silence');orb.hide()})
@@ -231,6 +262,6 @@ else{
  app.on('second-instance',()=>{if(uiReady)showHome()})
  app.on('before-quit',()=>{quitting=true;clearInterval(tick);clearInterval(frontTick);rt?.abort();voice?.reset();globalShortcut.unregisterAll()})
  app.on('quit',()=>store?.close())
- app.whenReady().then(start).catch(e=>{dialog.showErrorBox('ARISE cannot start',e.message);app.exit(1)})
+ app.whenReady().then(start).catch(e=>{if(smoke)console.error(e);else dialog.showErrorBox('ARISE cannot start',e.message);app.exit(1)})
 }
 

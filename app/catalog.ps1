@@ -4,9 +4,11 @@ function Add-Exe($name,$file,$alias='') {
    [pscustomobject]@{name=$name;path=$file;alias=$alias}
  }
 }
+if (Get-Command Get-StartApps -ErrorAction SilentlyContinue) {
 $items += @(Get-StartApps -ErrorAction SilentlyContinue | ForEach-Object {
  if ($_.Name -and $_.AppID) {[pscustomobject]@{name=$_.Name;id=$_.AppID}}
 })
+}
 foreach ($root in @('HKCU:\Software','HKLM:\Software','HKLM:\Software\WOW6432Node')) {
  $items += @(Get-ChildItem "$root\Microsoft\Windows\CurrentVersion\App Paths" -ErrorAction SilentlyContinue | ForEach-Object {
   try { $file=$_.GetValue('').Trim('"')

@@ -111,7 +111,7 @@ function desktop(electron){
    return pending
  }
  const folders={desktop:'desktop',downloads:'downloads',documents:'documents',pictures:'pictures',music:'music',videos:'videos',home:'home'}
- async function launch(query,manual,signal){
+ async function launch(query,manual,signal,url){
    const name=normalize(query).replace(/ folder$/,'')
    if(Object.hasOwn(folders,name)){
      const error=await shell.openPath(app.getPath(folders[name]));if(error)throw Error(error);return 'Opened '+name+'.'
@@ -124,9 +124,18 @@ function desktop(electron){
    signal?.throwIfAborted()
    if(item.path){
      if(!path.isAbsolute(item.path)||!item.path.toLowerCase().endsWith('.exe')||!fs.statSync(item.path).isFile())throw Error('The executable is missing. Refresh Apps.')
+     if(url){
+       if(!/^https:\/\/www\.google\.com\/search\?q=/.test(url)||path.basename(item.path).toLowerCase()!=='chrome.exe')throw Error('No verified Chrome executable.')
+       await new Promise((ok,no)=>{
+         const child=spawn(item.path,[url],{shell:false,detached:true,stdio:'ignore'})
+         child.once('error',no);child.once('spawn',()=>{child.unref();ok()})
+       })
+       return 'Search requested in Google Chrome.'
+     }
      const error=await shell.openPath(item.path)
      if(error)throw Error(error)
    }else{
+     if(url)throw Error('Select a Chrome executable under Windows apps.')
      if(!item.id||/[\r\n"]/.test(item.id))throw Error('Invalid Windows application ID.')
      await new Promise((ok,no)=>{
        const child=spawn(path.join(process.env.SystemRoot,'explorer.exe'),['shell:AppsFolder\\'+item.id],{stdio:'ignore',shell:false,windowsHide:true})
