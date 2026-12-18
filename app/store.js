@@ -22,9 +22,12 @@ class Store{
  }
  encode(v){return this.vault.encryptString(JSON.stringify(v)).toString('base64')}
  decode(s){return JSON.parse(this.vault.decryptString(Buffer.from(s,'base64')))}
- set(k,v){if(k==='startChat'||(k==='settings'&&!!v.history!==this.settings().history))this.temporary=[];this.db.prepare('INSERT OR REPLACE INTO kv VALUES (?,?)').run(k,this.encode(v))}
+ set(k,v){if(k==='startChat'||(k==='settings'&&!!v.history!==this.settings().history))this.temporary=[];this.db.prepare('INSERT OR REPLACE INTO kv VALUES (?,?)').run(k,this.encode(v));if(k==='settings')this.cachedSettings=null}
  get(k,d){const r=this.db.prepare('SELECT v FROM kv WHERE k=?').get(k);return r?this.decode(r.v):d}
- settings(){return {...structuredClone(defaults),...this.get('settings',{})}}
+ settings(){
+  this.cachedSettings??={...defaults,...this.get('settings',{})}
+  return structuredClone(this.cachedSettings)
+ }
  public(){
   const s=this.settings()
   s.profiles=s.profiles.map(({keys,...rest})=>({...rest,count:keys.length}))

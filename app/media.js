@@ -1,4 +1,28 @@
 'use strict'
+// Queue only completed sentences while a short direct answer is streaming.
+// Use the final text to recover tokens that were batched or skipped between frames.
+function sentenceStream(say){
+ const offsets=new Map()
+ function update(id,text,final=false){
+   const value=text.trimStart()
+   const previous=offsets.get(id)||''
+   const start=value.startsWith(previous)?previous.length:0
+   if(final)offsets.delete(id)
+   const remaining=value.slice(start,3500)
+   if(!remaining)return
+   let cut=final?remaining.length:0
+   if(!final){
+     for(const m of remaining.matchAll(/[.!?]["’”)]?(?=\s)/g)){
+       if(m.index>=16)cut=m.index+m[0].length
+     }
+   }
+   if(!cut)return
+   if(!final)offsets.set(id,value.slice(0,start+cut))
+   const phrase=remaining.slice(0,cut).trim()
+   if(phrase)say(phrase)
+ }
+ return {update,drop:id=>offsets.delete(id)}
+}
 function voiceMedia(call,onTalk){
  let ctx,stream,processor,mic,epoch=0,next=0,queue=[],talking=false,voiceId=0,pcm=new Set()
  const state=b=>{if(talking!==b){talking=b;onTalk(b);call('speaking',b)}}
@@ -16,13 +40,13 @@ function voiceMedia(call,onTalk){
    if(!s.talk||s.quiet>Date.now())return
    const clean=text.replace(/https?:\/\/\S+/gi,'link').replace(/[*#_`]/g,'').slice(0,3500)
    const chunks=clean.match(/[^.!?\n]{1,200}[.!?]?/g)||[]
-   const start=!queue.length&&!speechSynthesis.speaking&&!talking
+   const start=!queue.length&&!talking
    for(const chunk of chunks){
      const u=new SpeechSynthesisUtterance(chunk)
-     u.rate=s.rate;u.lang='en-US';u.volume=s.volume
+     u.rate=s.rate;u.lang=s.locale||'en-US';u.volume=s.volume
      const voice=speechSynthesis.getVoices().find(v=>v.name===s.voice&&(!s.localOnly||v.localService))
      const chosen=voice||speechSynthesis.getVoices().find(v=>v.localService&&v.lang.startsWith('en'))
-     if(chosen)u.voice=chosen
+     if(chosen){u.voice=chosen;u.lang=chosen.lang}
      if(!chosen&&s.localOnly&&speechSynthesis.getVoices().length)continue
      queue.push(u)
    }
@@ -35,7 +59,7 @@ function voiceMedia(call,onTalk){
    ints.forEach((x,i)=>wave[i]=x/32768*s.volume)
    const src=ctx.createBufferSource();src.buffer=buf;src.connect(ctx.destination)
    next=Math.max(next,ctx.currentTime+.025);src.start(next);next+=buf.duration
-   pcm.add(src);state(true);src.onended=()=>{pcm.delete(src);if(!pcm.size&&!speechSynthesis.speaking)state(false)}
+   pcm.add(src);state(true);src.onended=()=>{if(!pcm.delete(src))return;if(!pcm.size&&!speechSynthesis.speaking)play()}
  }
  function stop(){
    epoch++;processor?.disconnect();mic?.disconnect();stream?.getTracks().forEach(t=>t.stop())

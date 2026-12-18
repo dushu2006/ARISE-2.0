@@ -189,6 +189,7 @@ async function initialize(){
   theme((await call('get')).config);return
  }
  media=voiceMedia(call,b=>{speaking=b;reflect()})
+ const stream=sentenceStream(t=>media.say(t,s))
  for(const key of Object.keys(tabs).filter(t=>t!=='settings')){
    const b=button(tabs[key],()=>navigate(key),'nav',key);b.dataset.tab=key
    document.querySelector('nav').append(b)
@@ -211,9 +212,9 @@ async function initialize(){
     pending.add(v.id);partial=''
     if(v.ack&&mic!=='live'&&s.mode!=='Concise'&&s.talk&&!speaking)media.say(({Friendly:'On it!',Formal:'Certainly.',Detailed:'I’ll check that now.',Professional:'On it.'})[s.mode]||'On it.',s)
     reflect();break
-   case 'end':pending.delete(v.id);partial='';reflect();break
-   case 'partial':partial=v.text;if(tab==='chat')chat();break
-   case 'answer':partial='';if(!v.live&&mic!=='live'&&v.text!=='Updated.')media.say(v.text,s);break
+   case 'end':stream.drop(v.id);pending.delete(v.id);partial='';reflect();break
+   case 'partial':partial=v.text;if(v.speak&&mic!=='live'&&pending.size===1)stream.update(v.id,v.text);if(tab==='chat')chat();break
+   case 'answer':partial='';if(!v.live&&mic!=='live')stream.update(v.id,v.text,true);break
    case 'liveAnswer':partial='';break
    case 'error':notice(v);break
    case 'tab':navigate(v);break

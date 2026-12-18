@@ -33,6 +33,7 @@ class Voice{
  }
  talk(on){
    this.speaking=on
+   if(this.mode==='off'&&on)clearTimeout(this.timer)
    if(this.mode==='wake'&&on)this.reset()
    if(this.mode==='off'&&!on)this.idle()
  }

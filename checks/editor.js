@@ -25,6 +25,12 @@ module.exports=async function checkEditor(win,base){
    await wait(600)
    const old=await frame()
    console.log('ARISE_CHECK synthetic response before resize',old)
+   if(!old.busy){
+     // Collect only synthetic fixture diagnostics. No desktop-wide enumeration.
+     const probe='Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase; $w=[Windows.Automation.AutomationElement]::FromHandle([IntPtr]'+t.handle+'); if ($w.Current.ProcessId -ne '+child.pid+'){exit 1}; $w.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current | Select-Object ClassName,Name,IsPassword,IsOffscreen,@{n="Type";e={$_.ControlType.ProgrammaticName}} | ConvertTo-Json -Compress }'
+     const r=require('node:child_process').spawnSync(exe(),['-NoProfile','-EncodedCommand',Buffer.from(probe,'utf16le').toString('base64')],{encoding:'utf8',timeout:6000})
+     console.log('ARISE_CHECK fixture providers',r.stdout?.slice(0,2000),r.stderr?.slice(0,250))
+   }
    assert(old.busy,'The test Stop control was not detected')
    const result=await win.dispatch(t,{action:'window',value:{op:'smaller',percent:10}},signal)
    assert.match(result,/Window is/)
@@ -37,7 +43,7 @@ module.exports=async function checkEditor(win,base){
    let state=observation({busy:false,text:'',stable:0},old)
    for(let i=0;i<3;i++)state=observation(state,ready)
    assert(state.finished)
-   console.log('ARISE_CHECK independent WinForms process, Windows UI Automation busy to ready and native resize')
+   console.log('ARISE_CHECK independent WPF process, Windows UI Automation busy to ready and native resize')
  }finally{
    lines.close()
    child.kill()
