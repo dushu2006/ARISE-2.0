@@ -17,9 +17,7 @@ const {
 const {
   WebSocket
 } = require('ws')
-const {
-  randomUUID
-} = require('node:crypto')
+const {route} = require('./router')
 const script = Buffer.from(readFileSync(join(__dirname, 'listen.ps1'), 'utf8'), 'utf16le').toString('base64')
 
 function liveSetup(s) {
@@ -79,6 +77,8 @@ class Voice {
   }
   reset() {
     this.epoch++
+    this.liveController?.abort()
+    this.liveController = null
     clearTimeout(this.timer);
     clearTimeout(this.deadline)
     this.child?.kill();
@@ -220,6 +220,9 @@ class Voice {
     let heard = '',
       reply = ''
     const seen = new Set()
+    const pendingVision = new Map()
+    this.liveController = new AbortController()
+    const liveSession = {signal: this.liveController.signal, approved: false}
     const ws = this.ws = new WebSocket(
       'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent', {
         headers: {
@@ -286,7 +289,18 @@ class Voice {
         if (!call.id || seen.has(call.id) || call.name !== 'operate' || typeof call.args?.request !==
           'string') continue
         seen.add(call.id)
-        this.run(call.args.request, 'live').then(result => {
+        const step = route(call.args.request)
+        const key = step.action === 'vision' ? step.value : null
+        let job = key && pendingVision.get(key)
+        if (!job) {
+          job = this.run(call.args.request, 'live', liveSession)
+          if (key) {
+            pendingVision.set(key, job)
+            const clear = () => pendingVision.delete(key)
+            job.then(clear, clear)
+          }
+        }
+        job.then(result => {
           if (id === this.epoch) this.transmit({
             toolResponse: {
               functionResponses: [{

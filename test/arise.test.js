@@ -457,3 +457,120 @@ test('Workspace writes stay inside the chosen folder and preserve existing files
   assert.match(await rt.run('read file ../outside.txt'), /single file name/)
   assert.deepEqual(await fs.readdir(root), ['sample.txt'])
 })
+
+function screenFixture(t) {
+  const fixture = mock(t)
+  const {rt, store, actions} = fixture
+  const settings = {...store.settings(), vision: true, profiles: [
+    profile({provider: 'Ollama', model: 'example-vision', vision: true})
+  ]}
+  store.set('settings', settings)
+  rt.win.check = () => {}
+  rt.win.capture = async () => {
+    actions.push('capture')
+    return {image: {toJPEG: () => Buffer.from('fixture')}}
+  }
+  rt.win.clipboard = {writeImage: () => actions.push('clipboard')}
+  rt.chat = async (job, goal, plan, extra, options) => {
+    assert.equal(options.image, Buffer.from('fixture').toString('base64'))
+    actions.push('analyze')
+    return 'Test image'
+  }
+  return {...fixture, settings}
+}
+
+function liveSession() {
+  const controller = new AbortController()
+  return {approved: false, signal: controller.signal, close: () => controller.abort()}
+}
+
+test('The reported screen question uses one vision request without a generic planner or prompt', async t => {
+  const {rt, actions, requests} = screenFixture(t)
+  for (const q of ['What can you see on the screen?', 'ARISE, what do you see on my screen right now?',
+    'Describe my screen', 'Please tell me what can you see on this screen']) {
+    assert.equal(await rt.run(q), 'Test image')
+    assert.deepEqual(actions.splice(0), ['capture', 'analyze'])
+  }
+  assert.equal(requests.length, 0)
+})
+
+test('Screenshot is a local clipboard command. Screen prefixes never authorize unintended uploads', async t => {
+  const {rt, actions, requests} = screenFixture(t)
+  assert.match(await rt.run('screenshot'), /clipboard/)
+  assert.deepEqual(actions, ['capture', 'clipboard'])
+  assert.equal(requests.length, 0)
+  for (const q of ['screensaver','screenshot settings','screening','What is a screen?',
+    'Do not read the screen','How do I take a screenshot?', 'what is on my screensaver?']) {
+    assert.notEqual(route(q).action, 'vision', q)
+  }
+})
+
+test('Disabled vision and missing or offline-only profiles block review and capture', async t => {
+  const {rt, store, actions, requests, settings} = screenFixture(t)
+  const run = () => rt.run('screen what can you see on the screen', 'live', null, liveSession())
+  store.set('settings', {...settings, vision:false, liveVision:true})
+  assert.match(await run(), /Screen analysis is off/)
+  store.set('settings', {...settings, profiles:[]})
+  assert.match(await run(), /No eligible vision profile/)
+  store.set('settings', {...settings, profiles:[profile({provider:'Gemini',model:'test',keys:'fake',vision:true})]})
+  assert.match(await run(), /Offline mode/)
+  assert.deepEqual(actions, [])
+  assert.deepEqual(requests, [])
+})
+
+test('Live requires consent by default. Declining leaves the screen untouched', async t => {
+  const {rt, actions, requests} = screenFixture(t)
+  const label = 'screen what can you see on the screen'
+  assert.match(await rt.run(label, 'live', null, liveSession()), /Declined/)
+  assert.equal(requests.length, 1)
+  assert.match(requests[0], /example-vision/)
+  assert.match(requests[0], /Gemini Live/)
+  assert.deepEqual(actions, [])
+})
+
+test('Live session permission expires and cannot transfer to a new session', async t => {
+  const {rt, actions, requests} = screenFixture(t)
+  const first = liveSession()
+  rt.ask = async (detail, signal, session) => {
+    requests.push(detail)
+    if (session !== first) return false
+    session.approved = true
+    return true
+  }
+  const see = session => rt.run('screen describe this', 'live', null, session)
+  assert.equal(await see(first), 'Test image')
+  assert.equal(await see(first), 'Test image')
+  assert.equal(requests.length, 1)
+  first.close()
+  assert.match(await see(first), /Stopped/)
+  assert.match(await see(liveSession()), /Declined/)
+  assert.equal(requests.length, 2)
+  assert.deepEqual(actions, ['capture','analyze','capture','analyze'])
+})
+
+test('A Live opt-in is scoped to direct vision calls. Other actions still need review', async t => {
+  const {rt, actions, requests, store, settings} = screenFixture(t)
+  store.set('settings', {...settings, liveVision:true})
+  const session = liveSession()
+  assert.equal(await rt.run('screen read this', 'live', null, session), 'Test image')
+  assert.equal(requests.length, 0)
+  store.learn('look here', ['read my screen'], true)
+  assert.match(await rt.run('run skill look here', 'live', null, session), /Declined/)
+  assert.match(await rt.run('read my screen', 'timer'), /Declined/)
+  assert.match(await rt.run('WhatsApp Alex: hello', 'live', null, session), /Declined/)
+  assert.match(await rt.run('click Send', 'live', null, session), /Declined/)
+  assert.match(await rt.run('read my screen', 'model'), /Declined/)
+  assert.equal(requests.length, 5)
+  assert.deepEqual(actions, ['capture','analyze'])
+})
+
+test('Ending voice during review blocks the pending capture', async t => {
+  const {rt, actions} = screenFixture(t)
+  const session = liveSession()
+  rt.ask = async () => {
+    session.close()
+    return true
+  }
+  assert.match(await rt.run('screen review', 'live', null, session), /Stopped/)
+  assert.deepEqual(actions, [])
+})

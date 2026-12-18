@@ -16,6 +16,7 @@ const {
 const {
   complete,
   parsePlan,
+  eligibleProfiles,
   prompt
 } = require('./ai')
 const {
@@ -40,6 +41,14 @@ function needsApproval(step, source) {
   if (step.action === 'keys' && /(?:^|\+| )(?:enter|delete|backspace|f4|v|x|l|r|w)(?: |$)/.test(step.value))
     return true
   return source !== 'direct' && !lowRisk.has(step.action)
+}
+
+function screenRecipients(s) {
+  if (!s.vision) throw Error('Screen analysis is off. Enable it in Settings → Privacy and learning.')
+  const profiles = eligibleProfiles(s, true)
+  if (!profiles.length) throw Error('No eligible vision profile. In AI & models, mark an image model as Vision capable.' +
+    (s.localOnly ? ' Offline mode only allows a local model.' : ''))
+  return profiles.map(p => p.model + ' (' + new URL(p.url).host + ')').join(', ')
 }
 
 function available(s) {
@@ -112,9 +121,9 @@ class Runtime {
     })
     j.signal.throwIfAborted()
   }
-  async consent(j, description) {
+  async consent(j, description, liveSession) {
     this.state(j, 'approval', description)
-    const ok = await this.ask(description, j.signal)
+    const ok = await this.ask(description, j.signal, liveSession)
     if (!ok) throw Error('Declined. The proposed action was not executed.')
     await this.gate(j);
     this.state(j, 'running')
@@ -144,7 +153,7 @@ class Runtime {
     });
     this.emit('update')
   }
-  async run(raw, source = 'direct', savedTarget = null) {
+  async run(raw, source = 'direct', savedTarget = null, liveSession = null) {
     let goal = String(raw).trim()
     if (!goal || goal.length > 16000) return 'Enter a shorter request.'
     const s = this.store.settings()
@@ -159,10 +168,13 @@ class Runtime {
       this.say('Eight active tasks. Cancel a task first.');
       return 'Busy'
     }
-    const controller = new AbortController(),
-      signal = controller.signal
+    const controller = new AbortController()
+    // Only a direct screen tool call may inherit the current Live session's permission.
+    const session = source === 'live' && first.action === 'vision' && liveSession?.signal ? liveSession : null
+    const signal = session ? AbortSignal.any([controller.signal, session.signal]) : controller.signal
     const j = {
       goal,
+      liveSession: session,
       id: randomUUID(),
       target: t,
       controller,
@@ -284,9 +296,8 @@ class Runtime {
       done.push(result)
       if (!proposal.observe || j.unsafe || round === 4) return done.join('\n')
       if (!j.s.vision) return result + '\nEnable vision for the next screen-dependent decision.'
-      await this.consent(j,
-        'Analyze the current display to continue this task? The selected vision provider will receive a screenshot.'
-        )
+      const recipients = screenRecipients(j.s)
+      await this.consent(j, 'Analyze the current display to continue this task? A screenshot may be sent to ' + recipients)
       const current = this.win.target()
       const frame = await this.win.capture(current, j.signal, j.s.display)
       const reasoning = 'Original goal: ' + j.goal + '\nAlready attempted, never repeat: ' + JSON.stringify(j
@@ -375,7 +386,18 @@ class Runtime {
       signal,
       target: t
     } = j
-    if (needsApproval(step, mode)) {
+    if (a === 'vision') {
+      const recipients = screenRecipients(s)
+      const explicit = j.directStep === step && !j.dynamic
+      const live = explicit && mode === 'live' ? j.liveSession : null
+      const trusted = live && (s.liveVision || live.approved)
+      if (!(explicit && mode === 'direct') && !trusted) {
+        const detail = 'A full screenshot of the selected display may be sent to ' + recipients +
+          '.\n\nRequest from ' + (live ? 'Gemini Live' : mode) + ' · ' + v +
+          (live ? '\n\nGemini receives the answer. Session permission ends when you end voice.' : '')
+        await this.consent(j, detail, live)
+      }
+    } else if (needsApproval(step, mode)) {
       const detail = a === 'message' ? 'Send in WhatsApp Desktop to ' + v.contact + '?\n\n' + v.text : a +
         ' · ' + (typeof v === 'string' ? v : JSON.stringify(v)) + '\n' + (interactive.has(a) ? 'Target: ' + (t
           ?.title || 'none') : '')
@@ -483,7 +505,7 @@ class Runtime {
       case 'screenshot':
       case 'vision': {
         if (t) this.win.check(t, signal, false)
-        if (a === 'vision' && !s.vision) throw Error('Enable screen analysis in Privacy first.')
+        signal.throwIfAborted()
         const {
           image
         } = await this.win.capture(t, signal, s.display)

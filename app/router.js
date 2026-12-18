@@ -173,10 +173,13 @@ function route(raw, scope = 'general', custom = {}) {
   if ((m = /^(?:run (?:workflow|skill) |use skill )(.+)$/i.exec(original))) return direct('skill', m[1])
   if ((m = /^(?:research|look up|check the web for|search the web for|find online) (.+)$/i.exec(original)))
   return direct('research', m[1])
-  if ((m =
-      /^(?:what(?:'s| is) on (?:my |the )?screen|read (?:my |the )?screen|look at (?:my |the )?screen|analy[sz]e (?:my |the )?screen|screen)[,: ]*(.*)$/
-      .exec(s))) return direct('vision', m[1] || 'Describe the visible window and any errors.')
-  if (/^(take (?:a )?(?:ss|screenshot)|screenshot|capture screen)$/.test(s)) return direct('screenshot')
+  // Local clipboard commands must never match the prefix of a vision request.
+  if (/^(?:take (?:a )?(?:ss|screenshot)|screenshot|capture (?:my |the )?screen)$/.test(s))
+    return direct('screenshot')
+  if (/^(?:(?:tell me )?what (?:can|do) you see on (?:my |the |this )?screen|(?:describe|show me) (?:what's|what is) on (?:my |the |this )?screen|describe (?:my |the |this )?screen)(?: right now| now)?$/.test(s))
+    return direct('vision', s)
+  if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
+    return direct('vision', m[1] || 'Describe the visible window and any errors.')
   if ((m = /^(?:click|press (?:the )?button|point (?:to|at)) (.+)$/.exec(s))) return direct(s.startsWith(
     'point') ? 'point' : 'click', m[1])
   if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',

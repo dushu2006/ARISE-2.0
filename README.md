@@ -41,6 +41,15 @@ npm start
 
 - Unknown tasks use an eligible model to propose a bounded sequence. Unsupported steps are rejected. Tool names, not executable scripts, drive desktop actions. Eligible repeated sequences can become saved suggestions or low-risk shortcuts. Changes never grant a new permission.
 
+## Screen questions in 2.0.1
+
+1. In **AI & models**, select a compatible chat profile and enable **Vision capable**. Google Live voice and the image model are configured separately.
+2. In **Settings → Privacy and learning**, enable **Allow on-demand screen analysis by a vision profile**, choose the display and save. “What can you see on the screen?” and “Read my screen” use this permission for direct text or standard dictation.
+3. Gemini Live asks before requesting an image by default. Choose **Allow once** for a single request or **Allow this session** until the voice connection ends. To skip this review in future Live conversations, enable **Allow Gemini Live screen requests without asking** and save. Turning off screen analysis also clears that preference.
+4. A vision request can share a full display with the eligible vision model and any allowed fallbacks. The Live assistant receives the answer. Keep private information off the selected display. Timers, saved workflows and model-generated plans still require review for screen analysis.
+
+The standalone “screenshot” command copies an image to the Windows clipboard. It does not send the image to an AI provider.
+
 ## Personalization and examples
 
 - Say “fix shortcut for vscode command palette” or use **Check & suggest** after editing a mapping. Online checks require an eligible model and a readable vendor page. Review the proposed keys and source before saving. A changed local keymap may differ from published defaults. You can restore the built-in mapping.

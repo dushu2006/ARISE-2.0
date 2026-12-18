@@ -90,3 +90,48 @@ test('Quiet time mutes local output and streaming errors are announced in full',
   spoken[0].onend()
   assert.equal(spoken[1].text, 'Connection failed.')
 })
+
+test('Simultaneous Live requests for the same view share a capture and answer both tool IDs', async () => {
+  const {EventEmitter} = require('node:events')
+  const sent = [], jobs = []
+  class Socket extends EventEmitter {
+    static OPEN = 1
+    readyState = 1
+    send(message) { sent.push(JSON.parse(message)) }
+    terminate() { this.readyState = 3 }
+  }
+  const context = vm.createContext({
+    module:{exports:{}}, Buffer, setTimeout, clearTimeout, AbortController,
+    __dirname:require('node:path').dirname(require.resolve('../app/voice')),
+    require: name => name === 'ws' ? {WebSocket:Socket} : name.startsWith('./') ?
+      require('../app/' + name.slice(2)) : require(name)
+  })
+  vm.runInContext(fs.readFileSync(require.resolve('../app/voice'),'utf8'), context)
+  const {Voice} = context.module.exports
+  const s = {modelMode:'live', liveModel:'synthetic', localOnly:false}
+  const voice = new Voice({get:()=> 'fake', settings:()=>s}, () => {},
+    (q, source, session) => new Promise(resolve => jobs.push({q, source, session, resolve})))
+  try {
+    voice.listen()
+    const ws = voice.ws
+    ws.emit('open')
+    ws.emit('message', JSON.stringify({setupComplete:{}}))
+    const send = (...ids) => ws.emit('message', JSON.stringify({toolCall:{functionCalls:ids.map(id => ({
+      id, name:'operate',args:{request:'screen what can you see on the screen'}
+    }))}}))
+    send('x','y','x')
+    assert.equal(jobs.length, 1)
+    jobs[0].resolve('One response')
+    await new Promise(setImmediate)
+    assert.deepEqual(sent.filter(m=>m.toolResponse).map(m=>m.toolResponse.functionResponses[0].id), ['x','y'])
+    send('z')
+    assert.equal(jobs.length, 2)
+    voice.reset()
+    assert.equal(jobs[1].session.signal.aborted, true)
+    jobs[1].resolve('Stale response')
+    await new Promise(setImmediate)
+    assert.equal(sent.filter(m=>m.toolResponse).length,2)
+  } finally {
+    voice.reset()
+  }
+})

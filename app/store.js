@@ -24,6 +24,7 @@ const defaults = {
   locale: 'en-US',
   display: 'active',
   vision: false,
+  liveVision: false,
   localOnly: true,
   liveModel: 'gemini-4-live',
   liveVoice: 'Kore',

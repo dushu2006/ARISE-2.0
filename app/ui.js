@@ -255,6 +255,8 @@ function draw() {
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
         f('vision', 'Allow on-demand screen analysis by a vision profile', 'checkbox'), p(
           'A full display image is sent to the selected vision model. Select a local profile for private work.'
+          ), f('liveVision', 'Allow Gemini Live screen requests without asking', 'checkbox'), p(
+          'Optional. During a Live conversation, Gemini can request the selected display without another prompt. The vision profile receives the image and Gemini receives its answer. Turning off screen analysis clears this permission.'
           ), f('display', 'Screen to analyze', 'select', [
           ['active', 'Target display'],
           ['primary', 'Primary display'], ...(data.displays || [])

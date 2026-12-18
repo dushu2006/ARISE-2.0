@@ -260,23 +260,29 @@ function snapshot() {
 }
 let approvals = Promise.resolve()
 
-function ask(detail, signal) {
+function ask(detail, signal, liveSession) {
   const operation = approvals.then(async () => {
     signal.throwIfAborted()
+    if (liveSession?.approved) return true
     const {
       response
     } = await dialog.showMessageBox({
       type: 'question',
       title: 'ARISE · Review action',
-      message: 'Allow this action once?',
+      message: liveSession ? 'Allow Gemini Live to request screen analysis?' : 'Allow this action once?',
       detail: detail.slice(0, 6000),
-      buttons: ['Cancel', 'Allow once'],
+      buttons: liveSession ? ['Cancel', 'Allow once', 'Allow this session'] : ['Cancel', 'Allow once'],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
       signal
     })
-    return response === 1 && !signal.aborted
+    signal.throwIfAborted()
+    if (response === 2 && liveSession) {
+      liveSession.approved = true
+      return true
+    }
+    return response === 1
   })
   approvals = operation.catch(() => false);
   return operation
@@ -319,7 +325,7 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history'
+      'startup', 'learn', 'history', 'liveVision'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper',
@@ -333,6 +339,7 @@ function settings(values) {
       ['rate', 0.6, 1.7]
     ])
     if (Number.isFinite(values[k])) next[k] = Math.min(max, Math.max(min, values[k]))
+  if (!next.vision) next.liveVision = false
   if (next.localOnly && next.modelMode === 'live') throw Error('Gemini Live requires online access.')
   if (next.modelMode === 'live' && !store.get('liveKey', '')) throw Error('Save your Gemini Live API key first.')
   if (next.startup !== s.startup) app.setLoginItemSettings({
@@ -345,7 +352,8 @@ function settings(values) {
     rt.last = null;
     rt.abort()
   }
-  if (next.localOnly !== s.localOnly || next.vision !== s.vision || next.allowFallback !== s.allowFallback) {
+  if (next.localOnly !== s.localOnly || next.vision !== s.vision || next.liveVision !== s.liveVision ||
+    next.display !== s.display || next.allowFallback !== s.allowFallback) {
     rt.abort()
   }
   change(next, true);
@@ -421,10 +429,11 @@ async function ipc(event, key, value) {
       return
     case 'profile': {
       const item = profile(value, s.profiles.find(x => x.id === value.id))
+      rt.abort()
       change({
         ...s,
         profiles: [item, ...s.profiles.filter(x => x.id !== item.id)]
-      });
+      }, true);
       return
     }
     case 'removeProfile':
@@ -436,7 +445,7 @@ async function ipc(event, key, value) {
       change({
         ...s,
         profiles: key === 'removeProfile' ? others : [picked, ...others]
-      });
+      }, true);
       return
     }
     case 'testProfile': {
@@ -630,6 +639,13 @@ async function smokeTest() {
     const result = await home.webContents.executeJavaScript('navigate(' + JSON.stringify(tab) +
       ');document.querySelector("#heading").textContent')
     assert(result)
+    if (tab === 'settings') {
+      const permission = await home.webContents.executeJavaScript(
+        'Array.from(document.querySelectorAll("#page label")).find(label => label.textContent.includes("Allow Gemini Live screen requests"))?.querySelector("input")?.checked'
+      )
+      assert.equal(permission, false)
+      console.log('ARISE_CHECK Live screen permission is visible and off on a clean install')
+    }
     console.log('ARISE_CHECK rendered ' + result)
   }
   await new Promise(resolve => setTimeout(resolve, 350))
@@ -640,6 +656,8 @@ async function smokeTest() {
       width: 660
     }).toJPEG(72).toString('base64'))
   }
+  const blocked = await rt.run('what can you see on the screen')
+  assert.match(blocked, /Screen analysis is off/)
   const sample = await rt.run('system status')
   assert.match(sample, /logical processors/)
   assert(store.history().some(x => x.body === sample))
@@ -666,7 +684,7 @@ function start() {
     research: browser(electron),
     external: url => shell.openExternal(url)
   })
-  voice = new Voice(store, emit, (q, source) => rt.run(q, source))
+  voice = new Voice(store, emit, (q, source, liveSession) => rt.run(q, source, null, liveSession))
   const def = session.defaultSession
   const allow = (wc, p, d) => wc === home?.webContents && p === 'media' && (!d?.mediaTypes || d.mediaTypes.every(
     t => t === 'audio'))

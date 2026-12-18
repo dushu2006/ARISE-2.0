@@ -45,13 +45,17 @@ async function* chunks(body) {
   }
   if (remainder.trim()) yield remainder.trim()
 }
+function eligibleProfiles(s, image) {
+  const eligible = s.profiles.filter(p => (!s.localOnly || local(p.url)) && (!image || p.vision))
+  return s.allowFallback ? eligible : eligible.slice(0, 1)
+}
+
 async function complete(s, messages, signal, {
   image,
   onText,
   force
 } = {}) {
-  let options = force ? [force] : s.profiles.filter(p => (!s.localOnly || local(p.url)) && (!image || p.vision))
-  if (!s.allowFallback) options = options.slice(0, 1)
+  const options = force ? [force] : eligibleProfiles(s, image)
   if (!options.length) throw Error(image ? 'Enable a vision-capable model for this privacy mode.' :
     'No eligible model. Add a local model or enable an online profile in Settings.')
   let error
@@ -174,6 +178,7 @@ function prompt(s, memory, history, user, plan = false, extra = '') {
 }
 module.exports = {
   endpoints,
+  eligibleProfiles,
   profile,
   complete,
   parsePlan,
