@@ -44,9 +44,11 @@ async function setup() {
     await download(archive,
       'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip',
       'ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b')
+    fs.rmSync(path.join(root,'unpacked'),{recursive:true,force:true})
     execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `
      $ErrorActionPreference='Stop'
-     Expand-Archive -LiteralPath runtime.zip -DestinationPath unpacked -Force
+     Add-Type -AssemblyName System.IO.Compression.FileSystem
+     [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $pwd.Path 'runtime.zip'),(Join-Path $pwd.Path 'unpacked'))
      $bin=Get-ChildItem unpacked -Recurse -Filter whisper-server.exe | Select-Object -First 1
      if(!$bin){throw 'Whisper server missing from archive'}
      New-Item -ItemType Directory -Force runtime | Out-Null
@@ -113,7 +115,7 @@ function engine(s) {
 }
 
 function warm(s) {
-  if (engine(s) === 'managed' && s.modelMode === 'standard') start().catch(e => console.warn(e.message))
+  if (engine(s) === 'managed' && ['standard','speech'].includes(s.modelMode)) start().catch(e => console.warn(e.message))
   else stop()
 }
 module.exports = {

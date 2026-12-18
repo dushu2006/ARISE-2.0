@@ -327,7 +327,7 @@ function draw() {
         () => {
           editing = m.id;
           provider.input.value = m.provider;
-          url.input.value = m.url;
+          url.input.value = m.url; url.input.readOnly=m.provider!=='Custom'
           model.input.value = m.model;
           vision.input.checked = m.vision;
           keys.input.value = '';
@@ -339,7 +339,9 @@ function draw() {
       only = field('Voice-only connection · exclude from chat and vision','checkbox',false), vision = field('Vision capable', 'checkbox', false),
       keys = field('API keys, one per line', 'area')
     keys.input.style.webkitTextSecurity = 'disc'
+    url.input.readOnly=true
     provider.input.onchange = () => {
+      url.input.readOnly=provider.val!=='Custom'
       url.input.value = data.endpoints[provider.val]; model.input.value=''; lookup.schedule();
       keys.input.value = ''
     }
@@ -374,7 +376,9 @@ function draw() {
       return {refresh,schedule,el:box('',select.el,row(button('Refresh models',refresh),status),target.el)}
     }
     const lookup=catalog(model,()=>({id:editing,provider:provider.val,url:url.val,keys:keys.val}))
-    url.input.oninput=keys.input.oninput=lookup.schedule
+        url.input.oninput=()=>{keys.input.value='';lookup.schedule()}
+    keys.input.oninput=lookup.schedule
+    lookup.schedule()
     const google=catalog(liveModel,()=>({geminiLive:true,keys:liveKey.val}))
     liveKey.input.oninput=google.schedule
     if(s.hasLiveKey&&!s.localOnly)google.refresh()
