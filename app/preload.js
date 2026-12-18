@@ -1,41 +1,8 @@
-const { contextBridge, ipcRenderer: ipc } = require("electron");
-contextBridge.exposeInMainWorld("sky", {
-  on: (name, fn) => {
-    if (["ui", "mark", "clear"].includes(name))
-      ipc.on(name, (_, ...args) => fn(...args));
-  },
-  send: (name, ...args) => {
-    if (
-      [
-        "resize",
-        "stop",
-        "hide",
-        "result",
-        "audio",
-        "command",
-        "next",
-        "warm",
-      ].includes(name)
-    )
-      ipc.send(name, ...args);
-  },
-  invoke: (name, ...args) => {
-    if (
-      [
-        "voice",
-        "settings",
-        "set",
-        "connect",
-        "models",
-        "permissions",
-        "testAccess",
-        "shortcut",
-        "startAtLogin",
-        "checkUpdates",
-        "openLink",
-        "openSetup",
-      ].includes(name)
-    )
-      return ipc.invoke(name, ...args);
-  },
-});
+'use strict'
+const {contextBridge,ipcRenderer}=require('electron')
+const allowed=new Set(['get','newChat','command','stop','pause','listen','silence','save','profile','removeProfile','chooseProfile','testProfile','scan','register','removeApp','bindings','skill','dropSkill','cancelTimer','forget','workspace','hide','show','expand','move','speaking','audio','audioError','openSource','trayIcon','liveKey','quit','smoke','clear','pin'])
+contextBridge.exposeInMainWorld('arise',{
+ call:(key,arg)=>allowed.has(key)?ipcRenderer.invoke('arise',key,arg):Promise.reject(Error('Invalid operation')),
+ events:callback=>{ipcRenderer.on('view',(_e,name,data)=>callback(name,data))}
+})
+

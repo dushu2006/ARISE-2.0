@@ -7,7 +7,7 @@ const {
   waitForEnterRelease,
 } = require("./input-guard");
 const { normalizeShortcut } = require("./commands");
-const mac = process.platform === "darwin";
+const mac = false;
 const keys = {
   enter: [36, 13],
   tab: [48, 9],
@@ -44,71 +44,8 @@ const keys = {
   (code, i) => (keys[i] = [code, 48 + i]),
 );
 
-function quartz() {
-  const lib = ffi.load(
-    "/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
-  );
-  const point = ffi.struct("SkyPoint", { x: "double", y: "double" });
-  const mouse = lib.func("CGEventCreateMouseEvent", "void *", [
-    "void *",
-    "int",
-    point,
-    "int",
-  ]);
-  const wheel = lib.func(
-    "void *CGEventCreateScrollWheelEvent(void *, int, uint32_t, ...)",
-  );
-  const keyboard = lib.func(
-    "void *CGEventCreateKeyboardEvent(void *, uint16_t, bool)",
-  );
-  const unicode = lib.func(
-    "void CGEventKeyboardSetUnicodeString(void *, unsigned long, const void *)",
-  );
-  const flags = lib.func("void CGEventSetFlags(void *, uint64_t)");
-  const field = lib.func(
-    "void CGEventSetIntegerValueField(void *, int, int64_t)",
-  );
-  const post = lib.func("void CGEventPost(int, void *)");
-  const release = lib.func("void CFRelease(void *)");
-  const idle = lib.func(
-    "double CGEventSourceSecondsSinceLastEventType(int, uint32_t)",
-  );
-  const held = lib.func("bool CGEventSourceButtonState(int, uint32_t)");
-  const emit = (e) => {
-    post(0, e);
-    release(e);
-  };
-  return {
-    typing: () => idle(1, 10) < 0.032,
-    pressing: () => [0, 1, 2].some((button) => held(1, button)),
-    move: (p) => emit(mouse(null, 5, p, 0)),
-    click(p, button, count) {
-      const right = button === "right";
-      for (let i = 1; i <= count; i++)
-        for (const type of right ? [3, 4] : [1, 2]) {
-          const e = mouse(null, type, p, +right);
-          field(e, 1, i);
-          emit(e);
-        }
-    },
-    scroll: (dy) => emit(wheel(null, 0, 1, "int", -dy)),
-    key(code, down, mask) {
-      const e = keyboard(null, code, down);
-      flags(e, mask);
-      emit(e);
-    },
-    type(value) {
-      for (const chunk of value.match(/.{1,12}/gsu) || []) {
-        for (const down of [true, false]) {
-          const e = keyboard(null, 0, down);
-          flags(e, 0);
-          unicode(e, chunk.length, Buffer.from(chunk, "utf16le"));
-          emit(e);
-        }
-      }
-    },
-  };
-}
+for(let i=1;i<=24;i++) keys['f'+i]=[0,111+i];
+for(const [name,code] of Object.entries({semicolon:186,quote:222,backtick:192,backslash:220,insert:45,volumeup:175,volumedown:174,mute:173,playpause:179,nexttrack:176,prevtrack:177}))keys[name]=[0,code];
 function windows() {
   const lib = ffi.load("user32.dll");
   const move = lib.func("int SetCursorPos(int, int)");
@@ -196,7 +133,7 @@ function windows() {
     },
   };
 }
-const driver = mac ? quartz() : windows();
+const driver = windows();
 driver.press = (value) => {
   const chord = normalizeShortcut(value).split("+");
   const modifiers = {
@@ -217,6 +154,7 @@ driver.press = (value) => {
     throw Error("Unsupported shortcut");
   let mask = 0;
   const held = [];
+  let releaseError;
   try {
     for (const k of chord) {
       mask |= modifiers[k] || 0;
@@ -226,8 +164,9 @@ driver.press = (value) => {
   } finally {
     for (const k of held) {
       mask &= ~(modifiers[k] || 0);
-      driver.key(keys[k][mac ? 0 : 1], false, mask);
+      try { driver.key(keys[k][1], false, mask); } catch (e) { releaseError ||= e; }
     }
+    if (releaseError) throw releaseError;
   }
 };
 module.exports = driver;

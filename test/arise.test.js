@@ -1,0 +1,136 @@
+const test=require('node:test')
+const assert=require('node:assert/strict')
+const {route}=require('../app/router')
+const {groups,validChord,binding,context}=require('../app/catalog')
+const {profile,parsePlan,complete}=require('../app/ai')
+const {matchApp}=require('../app/windows')
+const {Store}=require('../app/store')
+const {Runtime,observation}=require('../app/runtime')
+const {filename,csv,office}=require('../app/files')
+const {publicUrl}=require('../app/research')
+const {liveSetup}=require('../app/voice')
+const {createServer}=require('node:http')
+const {once}=require('node:events')
+const vault={encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()}
+function mock(t){
+ const store=new Store(':memory:',vault)
+ t.after(()=>store.close())
+ const actions=[],answers=[],requests=[]
+ let target={handle:1,scope:'vscode',title:'Project',exe:'Code.exe'}
+ const rt=new Runtime({store,win:{target:()=>target,dispatch:async(w,x)=>{actions.push(x);return 'sent'},launch:async name=>{actions.push(name);return 'Active window matches '+name}},emit:(key,v)=>{if(key==='answer')answers.push(v)},ask:async detail=>{requests.push(detail);return false}})
+ return {rt,store,actions,answers,requests,change:()=>target={...target,handle:2}}
+}
+for(const [q,expected] of Object.entries({
+ 'ARISE, open Chrome':'open','take SS':'screenshot','take a screenshot':'screenshot','open Brave':'open','open Antigravity':'open','new Gemini chat':'site',
+ 'new ChatGPT chat':'site','turn on light mode':'model','open chrome and search for physics':'search',
+ 'Chrome open chesi YouTube lo Telugu songs search chey':'search','మళ్ళీ చేయి':'repeat','కిందికి స్క్రోల్ చేయి':'scroll',
+ 'Please make it a little smaller':'window','make it bigger':'window','Open VS Code':'open','Ctrl P':'model',
+ 'remind me in 10 minutes to return':'timer','after 3 minutes check the response':'delay','type delete everything':'type',
+ 'How do I open Chrome?':'answer','do not open Chrome':'answer','WhatsApp Nanda: See you there':'message','watch this response':'watch','send a WhatsApp message to Prashanth saying Hello':'message','why are you here?':'answer','open bluetooth settings':'settings','save note notes: One':'note'
+}))test('Route '+q,()=>assert.equal(route(q).action,expected))
+test('Each binding has a supported representation',()=>{
+ for(const [scope,items] of Object.entries(groups))for(const [phrase,k] of Object.entries(items)){
+   assert(k==='@newchat'||validChord(k),scope+'/'+phrase+' '+k)
+   assert.equal(binding(scope,phrase),k)
+ }
+ assert.equal(binding('excel','save',{excel:{save:''}}),null)
+ assert.equal(binding('excel','save',{excel:{save:'ctrl+x'}}),'ctrl+x')
+ assert.equal(context('Code.exe'),'vscode')
+ assert.equal(context('chrome.exe','ChatGPT - Browser'),'chatgpt')
+})
+test('Dynamic plans reject partial output and unexpected tools',()=>{
+ assert.throws(()=>parsePlan('{"steps":['));assert.throws(()=>parsePlan('{"steps":[{}]}'))
+ assert.deepEqual(parsePlan('{"steps":["open chrome"]}').steps,['open chrome'])
+})
+test('Windows app identity and ambiguity',()=>{
+ const list=[{name:'Google Chrome'},{name:'Dev suite 1'},{name:'Dev suite 2'}]
+ assert.equal(matchApp(list,'Chrome'),list[0])
+ assert.throws(()=>matchApp(list,'dev'));assert(!matchApp(list,'unknown'))
+})
+test('No repeat to another window',async t=>{
+ const {rt,change,actions}=mock(t)
+ await rt.run('smaller');await rt.run('again')
+ change();const msg=await rt.run('again')
+ assert.equal(actions.length,2);assert.match(msg,/target changed/i)
+})
+test('A compound action has a local path',async t=>{
+ const {rt,actions}=mock(t)
+ await rt.run('open calculator then maximize')
+ assert.equal(actions.length,2)
+ assert.equal(actions[1].action,'window')
+})
+test('No automatic sends, including through skills',async t=>{
+ const {rt,actions,requests,store}=mock(t)
+ store.learn('greet',['whatsapp John: hello'],true)
+ await rt.run('run skill greet')
+ assert.equal(actions.length,0);assert.equal(requests.length,1)
+ assert.match(requests[0],/John/)
+})
+test('Private profile secrets never reach public config',t=>{
+ const {store}=mock(t)
+ const p=profile({provider:'Gemini',model:'model',keys:'first\nsecond'})
+ store.set('settings',{profiles:[p]});assert.equal(store.public().profiles[0].count,2)
+ assert.equal(store.public().profiles[0].keys,undefined)
+ assert.throws(()=>profile({provider:'Custom',url:'https://other.invalid/v1',model:'x'},p))
+ assert.throws(()=>profile({provider:'Custom',url:'http://other.invalid',model:'x',keys:'test'}))
+})
+test('Automatic workflow learning needs consistent successful traces',t=>{
+ const {store}=mock(t)
+ store.learn('small',['smaller'],false,true)
+ assert.equal(store.skill('small').approved,0)
+ store.learn('small',['smaller'],false,true)
+ assert.equal(store.skill('small').approved,1)
+ store.learn('risk',['type hello']);store.learn('risk',['type hello'])
+ assert.equal(store.skill('risk').approved,0)
+})
+test('Timers and quiet mode are independent of model access',async t=>{
+ const {rt,store}=mock(t)
+ await rt.run('stay silent for 10 minutes')
+ assert(store.settings().quiet>Date.now()+590000)
+ await rt.run('remind me in 1 minute to check in')
+ const [timer]=store.timers()
+ assert.equal(timer.data.note,'check in')
+ store.db.exec('UPDATE timers SET due=0')
+ await Promise.all([rt.tick(),rt.tick()])
+ assert.equal(store.timers().length,0)
+ assert.equal(store.history().filter(r=>r.body==='check in').length,1)
+})
+test('Generation must be observed before ready plus stable can count',()=>{
+ let frame={busy:false,ready:true,text:'initial'}
+ let state={busy:false,stable:0,text:''}
+ for(let i=0;i<5;i++)state=observation(state,frame)
+ assert.equal(state.finished,false)
+ state=observation(state,{...frame,busy:true})
+ for(let i=0;i<3;i++)state=observation(state,{...frame,text:'done'})
+ assert.equal(state.finished,true)
+})
+test('Safe filenames and literal spreadsheet cells',()=>{
+ for(const s of ['../foo','..','D:\\bar','aux.txt','NUL','x:y'])assert.throws(()=>filename(s))
+ assert.deepEqual(csv('a,"x,y"\n1,2'),[['a','x,y'],['1','2']])
+ assert.equal(office('title\n=1+1',true).readUInt32LE(0),0x04034b50)
+ assert.equal(office('A & B',false).readUInt32LE(0),0x04034b50)
+})
+test('Research rejects local URLs and credentials',()=>{
+ for(const v of ['file:///foo','http://test.org','https://localhost','https://127.0.0.1','https://x.internal','https://x:y@example.com'])assert(!publicUrl(v))
+ assert(publicUrl('https://example.org/'))
+})
+test('Audio generation and tools enabled on live connection',()=>{
+ const {setup}=liveSetup({liveModel:'gemini-4-live',liveVoice:'Kore'})
+ assert.deepEqual(setup.generationConfig.responseModalities,['AUDIO'])
+ assert.equal(setup.tools[0].functionDeclarations[0].name,'operate')
+})
+test('Stream assembly plus retry on a second key',async t=>{
+ const events=[]
+ const server=createServer((req,res)=>{
+   events.push(req.headers.authorization)
+   if(events.length===1){res.writeHead(429);res.end();return}
+   res.writeHead(200,{'Content-Type':'text/event-stream'})
+   for(const text of ['Hel','lo'])res.write('data: '+JSON.stringify({choices:[{delta:{content:text}}]})+'\n\n')
+   res.end('data: [DONE]\n\n')
+ }).listen(0,'127.0.0.1')
+ await once(server,'listening');t.after(()=>server.close())
+ const p=profile({provider:'Custom',url:'http://127.0.0.1:'+server.address().port+'/v1',model:'test',keys:'a\nb'})
+ const r=await complete({profiles:[p],localOnly:true},[{role:'user',content:'Hi'}],new AbortController().signal)
+ assert.equal(r,'Hello');assert.deepEqual(events,['Bearer a','Bearer b'])
+})
+

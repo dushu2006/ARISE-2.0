@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'">
+<title>ARISE</title><link rel="stylesheet" href="ui.css"><script defer src="media.js"></script><script defer src="ui.js"></script>
+</head><body>
+<template id="logo"><svg viewBox="0 0 40 40" fill="none"><path d="M4 33 19 6c.5-.9 1.5-.9 2 0l15 27H25l-5-9-5 9H4Z" stroke="currentColor" stroke-width="2.8" stroke-linejoin="round"/><path d="m17 20 3-6 3 6Z" fill="currentColor"/></svg></template>
+<div id="app" hidden>
+<aside>
+ <div class="brand"><span class="mark"></span>ARISE<small>2.0</small></div>
+ <button id="compose" class="primary"><i data-icon="plus"></i> New conversation</button>
+ <nav></nav>
+ <div class="spacer"></div>
+ <div id="railInfo"></div>
+ <button class="nav" data-tab="settings"><i data-icon="settings"></i>Settings</button>
+</aside>
+<main>
+ <header><div><b id="heading">Conversation</b><span id="latency"></span></div>
+  <div class="row"><button id="model" data-tab="models"></button><button id="min" title="Floating companion" aria-label="Floating companion"><i data-icon="orb"></i></button></div>
+ </header>
+ <section id="chat">
+ <div id="feed" aria-live="polite"></div>
+ <div id="dock">
+ <div id="status"></div>
+ <form id="inputForm"><textarea id="input" rows="1" maxlength="16000" placeholder="Ask anything or give ARISE a task…" aria-label="Request"></textarea>
+ <div class="row"><button type="button" id="listen"><i data-icon="mic"></i><span>Speak</span></button>
+ <button type="button" id="stop" title="Stop all"><i data-icon="stop"></i>Stop</button><div class="spacer"></div>
+ <small>Shift + Enter for a new line</small>
+ <button class="primary" id="send" aria-label="Send"><i data-icon="send"></i></button></div></form>
+ <div id="privacy"></div></div>
+ </section>
+ <section id="page" hidden></section>
+</main>
+<div id="toast" hidden role="status"></div>
+</div>
+<section id="companion" hidden>
+ <button id="bubble" class="halo" title="Open ARISE · Right-click to expand" aria-label="ARISE companion"><span class="mark"></span></button>
+ <article hidden><div class="row"><b>ARISE</b><div class="spacer"></div><button id="pin">Auto-hide</button><button id="collapse">−</button><button id="dismiss">×</button></div>
+ <div id="quick"></div><div class="row"><button id="talkNow">Voice</button><button id="abort">Stop</button><div class="spacer"></div><button id="full" class="primary">Workspace</button></div></article>
+</section>
+<div id="flash" hidden></div>
+</body></html>

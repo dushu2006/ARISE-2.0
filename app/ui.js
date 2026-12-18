@@ -1,180 +1,232 @@
-// Small builders shared by Opensky's windows. Text always goes in as text, so
-// a page, a file name or an AI reply can't add markup to these windows.
-const icon = (body) => {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("class", "i");
-  svg.setAttribute("aria-hidden", "true");
-  svg.innerHTML = body;
-  return svg;
-};
-const icons = {
-  go: '<path d="m9.5 6 6 6-6 6"/>',
-  mic: '<rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
-  back: '<path d="m14.5 6-6 6 6 6"/>',
-  stop: '<rect x="7" y="7" width="10" height="10" rx="2.5" fill="currentColor" stroke="none"/>',
-  gear: '<path d="M4 7h7m4 0h5M4 17h3m4 0h9"/><circle cx="13" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/>',
-  send: '<path d="M12 19V5m-6 6 6-6 6 6"/>',
-  close: '<path d="m7 7 10 10M17 7 7 17"/>',
-  chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.500 2.500H11l-4.500 4v-4A2.500 2.500 0 0 1 4 13.500z"/><path d="M8.500 10h7"/>',
-  here: '<rect x="3" y="5" width="18" height="11" rx="2"/><path d="M1.500 19.500h21M10 10.500v-1a2 2 0 0 1 4 0v1M9.500 10.500h5v3h-5z"/>',
-  server:
-    '<rect x="3.500" y="4" width="17" height="6.500" rx="2"/><rect x="3.500" y="13.500" width="17" height="6.500" rx="2"/><path d="M7 7.25h.01M7 16.750h.01M11 7.25h6M11 16.750h6"/>',
-  lock: '<rect x="5" y="10.500" width="14" height="9.500" rx="2.500"/><path d="M8 10.500V8a4 4 0 0 1 8 0v2.500"/>',
-  key: '<circle cx="8" cy="15" r="4.500"/><path d="m11.500 11.500 8-8M16 7l3 3"/>',
-};
-const draw = (name) => icon(icons[name]);
+'use strict'
+const $=id=>document.getElementById(id)
+const icons={
+ plus:'M12 4v16M4 12h16',chat:'M4 4h16v12H9l-5 4z M8 9h8m-8 3h4',
+ tasks:'M9 6h11M9 12h11M9 18h11M3 6l1 1 2-2M3 12l1 1 2-2M3 18l1 1 2-2',
+ skills:'M12 3 3 8l9 5 9-5z M3 12l9 5 9-5M3 16l9 5 9-5',
+ apps:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
+ memory:'M5 4h14v16H5z M9 4v16M12 9h4m-4 4h4',models:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+ settings:'M3 6h3m4 0h11M3 12h11m4 0h3M3 18h5m4 0h9M10 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+ orb:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M16 12a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
+ stop:'M5 5h14v14H5z',mic:'M9 5a3 3 0 1 1 6 0v7a3 3 0 1 1-6 0zM5 11v1a7 7 0 0 0 14 0v-1M12 19v3',
+ send:'M12 20V4m-7 7 7-7 7 7',eye:'M2 12Q12 -3 22 12Q12 27 2 12M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+ timer:'M21 13a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 8v5l3 2M9 2h6'
+}
+const tabs={chat:'Conversation',tasks:'Tasks & timers',skills:'Skills & shortcuts',apps:'Windows apps',memory:'Memory',models:'AI & models',settings:'Settings'}
+const role=location.hash.slice(1)||'workspace'
+let data={},s={},tab='chat',partial='',pending=new Set(),mic='off',speaking=false,media,timer,latest=0
+const element=(tag,txt='',cls='')=>{const e=document.createElement(tag);e.textContent=txt;e.className=cls;return e}
+function icon(name){
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),p=document.createElementNS(svg.namespaceURI,'path')
+ svg.setAttribute('viewBox','0 0 24 24')
+ for(const [k,v] of Object.entries({d:icons[name],fill:'none',stroke:'currentColor','stroke-width':'1.65','stroke-linecap':'round','stroke-linejoin':'round'}))p.setAttribute(k,v)
+ svg.append(p);return svg
+}
+function notice(msg){
+ if(role!=='workspace')return
+ $('toast').textContent=msg;$('toast').hidden=false;clearTimeout(timer);timer=setTimeout(()=>$('toast').hidden=true,4800)
+}
+const call=(k,v)=>window.arise.call(k,v)
+window.addEventListener('unhandledrejection',e=>{notice(String(e.reason?.message||e.reason).split('Error: ').at(-1));e.preventDefault()})
+const button=(text,fn,cls='',name)=>{const b=element('button',text,cls);b.type='button';b.onclick=fn;if(name)b.prepend(icon(name));return b}
+function box(cls,...kids){const b=element('div','',cls);b.append(...kids);return b}
+const row=(...kids)=>box('row',...kids),panel=(...kids)=>box('panel',...kids),p=t=>element('p',t),h=t=>element('h3',t)
+const item=(title,desc,...actions)=>box('item',box('',element('div',title),p(desc)),row(...actions))
+function field(label,type='text',value='',options=[]){
+ const input=element(type==='select'?'select':type==='area'?'textarea':'input')
+ if(type==='select')for(const choice of options){const [id,name]=Array.isArray(choice)?choice:[choice,choice];input.append(new Option(name,id))}
+ else if(type==='area')input.rows=4
+ else input.type=type
+ if(type==='checkbox')input.checked=value
+ else input.value=value
+ input.autocomplete='off';input.spellcheck=false
+ const wrapper=element('label',label);wrapper.append(input)
+ return {input,el:wrapper,get val(){return type==='checkbox'?input.checked:type==='range'?Number(input.value):input.value.trim()}}
+}
+function theme(config){
+ s=config
+ document.documentElement.style.setProperty('--a',s.theme)
+ document.documentElement.style.setProperty('--size',s.size+'px')
+ document.body.classList.toggle('reduce',s.reduceMotion)
+}
+function reflect(){
+ document.body.dataset.state=speaking?'speak':!['off','wake'].includes(mic)?'listen':pending.size?'busy':'idle'
+ if(role!=='workspace')return
+ $('listen').querySelector('span').textContent=['off','wake'].includes(mic)?'Speak':'End voice'
+ $('listen').classList.toggle('accent',!['off','wake'].includes(mic))
+ $('stop').hidden=!pending.size&&!speaking
+ $('status').textContent=(s.quiet>Date.now()?'Quiet until '+new Date(s.quiet).toLocaleTimeString()+'   ':'')+({live:'Live · audio shared with Gemini',connecting:'Connecting to Gemini…',whisper:'Listening · local Whisper',command:'Listening…',starting:'Opening microphone…'}[mic]|| (speaking?'Speaking':pending.size?'Working on '+pending.size+' task'+(pending.size>1?'s':'')+'…':''))
+ $('privacy').textContent=(s.localOnly?'Offline · local providers only':'Online · '+(s.vision?'screen analysis on request':'screen analysis off'))+'   /   '+(s.wake?'Say “ARISE”':s.shortcut.replaceAll('+',' + '))
+ $('railInfo').replaceChildren(element('div',mic==='wake'?'Wake word armed':mic==='off'?'Voice on demand':'Voice active','dot'),element('div',s.modelMode==='live'?'Gemini Live':'Windows speech output'))
+ $('model').textContent=s.profiles.find(x=>!s.localOnly||/^http:\/\/(127\.0\.0\.1|localhost)/.test(x.url))?.model||'Local commands'
+}
+function chat(){
+ const feed=$('feed'),near=feed.scrollTop+feed.clientHeight>feed.scrollHeight-80
+ feed.replaceChildren()
+ if(!data.messages.length&&!partial){
+   const intro=box('');intro.id='intro'
+   const halo=button('',()=>call('listen'),'halo');halo.title='Start voice';halo.setAttribute('aria-label','Start voice')
+   const mark=element('span','','mark');mark.append($('logo').content.cloneNode(true));halo.append(mark)
+   intro.append(halo,element('h1',s.name?'Ready, '+s.name+'?':'What can I do for you?'),p('Speak a command or type a request to get started.'),
+   row(...[['apps','Open an app','open '],['eye','Read my screen','read my screen'],['timer','Set a reminder','remind me in 10 minutes to ']].map(([i,l,q])=>button(l,()=>{$('input').value=q;$('input').focus()},'',i))))
+   feed.append(intro)
+ }
+ for(const msg of data.messages)feed.append(element('div',msg.body,'message '+msg.role))
+ if(partial)feed.append(element('div',partial,'message assistant partial'))
+ if(near||pending.size)feed.scrollTop=feed.scrollHeight
+}
+function navigate(id){
+ if(!Object.hasOwn(tabs,id))return
+ tab=id;$('heading').textContent=tabs[id];$('chat').hidden=id!=='chat';$('page').hidden=id==='chat'
+ document.querySelectorAll('.nav').forEach(b=>b.classList.toggle('selected',b.dataset.tab===id))
+ if(id==='chat'){chat();$('feed').scrollTop=$('feed').scrollHeight;return}
+ $('page').scrollTop=0;draw()
+}
+async function update(drawAll=false){
+ const seq=++latest,r=await call('get')
+ if(seq!==latest&&!drawAll)return
+ data=r;theme(r.config);mic=r.mode;reflect()
+ if(tab==='chat')chat()
+ else if(drawAll||tab==='tasks')draw()
+}
+async function save(key,value){await call(key,value);await update(true);notice('Saved')}
+function draw(){
+ const page=$('page')
+ page.replaceChildren()
+ const intro=(title,body)=>page.append(element('h2',title),p(body))
+ if(tab==='settings'){
+   intro('Make ARISE yours','Choose how your assistant listens, speaks and appears over other windows.')
+   const fields={},f=(key,title,type='text',options=[])=>{
+     const a=field(title,type,s[key],options);fields[key]=a
+     if(type==='checkbox'){a.el.className='item'}
+     if(type==='range'){const [min,max,step]=options;Object.assign(a.input,{min,max,step,value:s[key]})}
+     return a.el
+   }
+   page.append(panel(h('Interaction'),box('grid',f('name','What should I call you?'),f('mode','Speaking style','select',['Professional','Friendly','Concise','Detailed','Formal']),f('modelMode','Voice engine','select',[['standard','Windows / local transcription'],['live','Gemini Live · direct voice']]),f('voice','Windows voice','select',[['','Default English voice'],...speechSynthesis.getVoices().map(v=>v.name)]),f('rate','Speaking speed','range',[.6,1.7,.05]),f('volume','Volume','range',[0,1,.05])),
+     f('talk','Speak answers and acknowledge tasks','checkbox'),f('wake','Listen locally for “ARISE” using Windows speech','checkbox'),
+     p('Pause after the wake word. With Live enabled the next microphone session streams to Google. End voice disconnects it.'),f('locale','Windows speech language','select',['en-US','en-IN','en-GB','en-AU']),f('whisper','Optional local whisper.cpp URL for mixed Telugu / English, e.g. http://127.0.0.1:8080/inference'),f('shortcut','Voice shortcut'),p('Ctrl + Alt + A opens ARISE. Ctrl + Alt + Esc stops all actions.')),
+     panel(h('Appearance'),box('grid',f('theme','Accent color','color'),f('size','Circle size','range',[44,112,2])),f('autoHide','Hide the floating circle when idle','checkbox'),f('reduceMotion','Reduce animation','checkbox'),f('notify','Show task notifications','checkbox'),f('startup','Open in the background when I sign in','checkbox')),
+     panel(h('Privacy and learning'),f('localOnly','Offline mode · no online AI, research or website commands','checkbox'),p('Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),f('vision','Allow on-demand screen analysis by a vision profile','checkbox'),p('A full display image is sent to the selected vision model. Select a local profile for private work.'),f('display','Screen to analyze','select',[['active','Target display'],['primary','Primary display'],...(data.displays||[])]),f('history','Keep local conversation and task history','checkbox'),f('learn','Learn repeat workflows and suggest new skills','checkbox'),f('allowFallback','Try other eligible profiles if the selected provider fails','checkbox')),
+     row(button('Save settings',()=>save('save',Object.fromEntries(Object.entries(fields).map(([k,x])=>[k,x.val]))),'primary'),button('Test speech',()=>media.say('I’m ready. What would you like to do?',{...s,talk:true,quiet:0,rate:fields.rate.val,voice:fields.voice.val})),button('End quiet time',()=>save('silence')),button('Quit ARISE',()=>call('quit'))))
+ }
+ if(tab==='models'){
+   intro('AI connections','Local commands work without keys. Choose the first eligible profile for reasoning and enable vision only on models that support images.')
+   const list=panel(h('Model priority'))
+   if(!s.profiles.length)list.append(p('No models configured. Start with an existing local Ollama model, or add a provider.'))
+   let editing
+   for(const [i,m] of s.profiles.entries())list.append(item(m.model,m.provider+' · '+m.count+' keys'+(m.vision?' · Vision':'')+(i===0?' · First':''),button('Test',async()=>notice(await call('testProfile',m.id))),button('First',()=>save('chooseProfile',m.id)),button('Edit',()=>{editing=m.id;provider.input.value=m.provider;url.input.value=m.url;model.input.value=m.model;vision.input.checked=m.vision;keys.input.value='';model.input.focus()}),button('Remove',()=>save('removeProfile',m.id),'warn')))
+   const provider=field('Provider','select','Ollama',Object.keys(data.endpoints)),url=field('OpenAI-compatible API base','text',data.endpoints.Ollama),model=field('Model ID'),vision=field('Vision capable','checkbox',false),keys=field('API keys, one per line','area')
+   keys.input.style.webkitTextSecurity='disc'
+   provider.input.onchange=()=>{url.input.value=data.endpoints[provider.val];keys.input.value=''}
+   const liveKey=field(s.hasLiveKey?'Replace saved Gemini Live key':'Gemini Live API key','password'),liveModel=field('Live model','text',s.liveModel),liveVoice=field('Native voice','select',s.liveVoice,['Kore','Puck','Charon','Fenrir','Aoede','Leda','Orus','Zephyr'])
+   page.append(list,panel(h('Model profile'),provider.el,url.el,model.el,vision.el,keys.el,p('Keys stay encrypted on this Windows account. A blank key field keeps existing keys only for the same endpoint. Check the connection with Test.'),button('Save profile',()=>save('profile',{id:editing,provider:provider.val,url:url.val,model:model.val,vision:vision.val,keys:keys.val}),'primary')),
+    panel(h('Gemini Live'),p('Select Gemini Live under Settings to use native streaming speech. Online providers may charge for usage.'),liveKey.el,box('grid',liveModel.el,liveVoice.el),row(button('Save Live configuration',async()=>{if(liveKey.val)await call('liveKey',liveKey.val);await save('save',{liveModel:liveModel.val,liveVoice:liveVoice.val})},'primary'),button('Remove key',()=>save('liveKey','')))))
+ }
+ if(tab==='apps'){
+   intro('Installed applications','Start menu and registered applications are discovered locally. Register a trusted portable executable under an alias.')
+   const alias=field('Optional application alias'),search=field('Filter installed apps'),list=panel()
+   function filter(){list.replaceChildren(...[...new Set(data.apps)].sort().filter(x=>x.toLowerCase().includes(search.val.toLowerCase())).map(x=>item(x,'',button('Open',()=>submit('open '+x)))))}
+   search.input.oninput=filter;filter()
+   page.append(panel(alias.el,row(button('Register executable',()=>save('register',alias.val),'primary'),button('Rescan',()=>save('scan')),button('Output folder',()=>call('workspace'))),...s.manual.map(m=>item(m.name,m.path,button('Remove',()=>save('removeApp',m.path))))),search.el,list)
+ }
+ if(tab==='tasks'){
+   intro('Activity','Timers run while ARISE is open. Pausing takes effect at the next action boundary.')
+   if(data.timers.length)page.append(panel(h('Scheduled'),...data.timers.map(t=>item(t.data.note||t.data.command,new Date(t.due).toLocaleString(),button('Cancel',()=>save('cancelTimer',t.id))))))
+   page.append(panel(h('Recent tasks'),...(data.jobs.length?data.jobs.map(t=>item(t.goal,t.state+' · '+t.detail.slice(0,310),...(['running','planning','paused','watching','approval'].includes(t.state)?[button(t.state==='paused'?'Resume':'Pause',()=>call('pause',{id:t.id,paused:t.state!=='paused'})),button('Stop',()=>call('stop',t.id),'warn')]:[]))):[p('No tasks yet. Try “remind me in 10 minutes to stretch”.')])))
+ }
+ if(tab==='memory'){
+   intro('Personal memory','Say “remember that…” to add a preference. Recent turns provide context for follow-up questions.')
+   page.append(panel(h('Saved memories'),...(data.memory.length?data.memory.map((x,i)=>item(x,'',button('Forget',()=>save('forget',i)))):[p('No personal preferences saved.')]),button('Clear history and memories',()=>submit('clear history'),'warn')))
+ }
+ if(tab==='skills'){
+   intro('Skills & shortcuts','Run reusable instructions, customize app shortcuts or inspect a suggested workflow before saving it.')
+   const name=field('Skill name'),steps=field('Steps, one command per line','area');steps.input.placeholder='open calculator\nmaximize'
+   page.append(panel(h('Workflows'),name.el,steps.el,button('Save workflow',()=>save('skill',{name:name.val,steps:steps.val.split('\n').map(s=>s.trim()).filter(Boolean)}),'primary'),
+    ...data.skills.map(x=>item(x.name,x.data.join(' → '),button(x.approved?'Run':'Approve',()=>x.approved?submit('run skill '+x.name):save('skill',{name:x.name,steps:x.data})),button('Edit',()=>{name.input.value=x.name;steps.input.value=x.data.join('\n')}),button('Remove',()=>save('dropSkill',x.name),'warn')))))
+   const scope=field('Application','select','general',Object.keys(data.groups).map(x=>[x,data.labels[x]||x[0].toUpperCase()+x.slice(1)])),phrase=field('Spoken command'),key=field('Keys, e.g. ctrl+shift+p'),list=box('')
+   const map=chord=>save('bindings',{scope:scope.val,phrase:phrase.val.toLowerCase(),chord})
+   function fill(){
+    const overrides=s.bindings[scope.val]||{},all={...data.groups[scope.val],...overrides}
+    list.replaceChildren(...Object.entries(all).map(([n,k])=>item(n,Object.hasOwn(overrides,n)?'Custom':'',element('kbd',k||'Disabled'),button('Edit',()=>{phrase.input.value=n;key.input.value=k;key.input.focus()}))))
+   }
+   scope.input.onchange=fill;fill()
+   page.append(panel(h('Keyboard mappings'),scope.el,box('grid',phrase.el,key.el),row(button('Apply',()=>map(key.val.toLowerCase()),'primary'),button('Disable',()=>map('')),button('Restore default',()=>map(null)),button('Check documentation',()=>call('openSource',docLink(scope.val)))),p('Defaults depend on app version, language and active panel. Changes apply immediately. Use “new Gemini chat” for direct navigation.'),list))
+ }
+}
+function docLink(scope){return ({resolve:'https://www.blackmagicdesign.com/products/davinciresolve/keyboard',vscode:'https://code.visualstudio.com/docs/reference/default-keybindings',photoshop:'https://helpx.adobe.com/photoshop/using/default-keyboard-shortcuts.html',premiere:'https://helpx.adobe.com/premiere-pro/using/keyboard-shortcuts.html',chatgpt:'https://help.openai.com/',gemini:'https://support.google.com/gemini/',excel:'https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel'})[scope]||'https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows'}
+function submit(t){
+ if(!t.trim())return
+ navigate('chat');$('input').value='';$('input').style.height=''
+ call('command',t)
+}
 
-// h("button.btn.pri", { onclick }, "Continue")
-function h(name, props, ...children) {
-  const [tag, ...classes] = name.split(".");
-  const node = document.createElement(tag || "div");
-  if (classes.length) node.className = classes.join(" ");
-  if (tag === "button") node.type = "button";
-  for (const [key, value] of Object.entries(props || {})) {
-    if (value == null || value === false) continue;
-    if (key.startsWith("on")) node[key] = value;
-    else if (key === "style") node.style.cssText = value;
-    else node.setAttribute(key, value === true ? "" : value);
+async function initialize(){
+ if(role==='spark'){
+  window.arise.events((k,v)=>{if(k==='spark'){document.documentElement.style.setProperty('--a',v);$('flash').hidden=true;void $('flash').offsetWidth;$('flash').hidden=false}})
+  return
+ }
+ document.querySelectorAll('.mark').forEach(n=>n.append($('logo').content.cloneNode(true)))
+ document.querySelectorAll('[data-icon]').forEach(i=>i.replaceWith(icon(i.dataset.icon)))
+ if(role==='orb'){
+  $('companion').hidden=false
+  const b=$('bubble');let drag
+  b.onpointerdown=e=>{if(e.button!==0)return;drag={x:e.screenX,y:e.screenY,top:e.clientY,moved:false};b.setPointerCapture(e.pointerId)}
+  b.onpointermove=e=>{if(!drag)return;if(Math.hypot(e.screenX-drag.x,e.screenY-drag.y)>4)drag.moved=true;if(drag.moved)call('move',{x:e.screenX,y:e.screenY-drag.top})}
+  b.onpointerup=e=>{if(drag&&!drag.moved)call('show');drag=null}
+  b.onpointercancel=()=>drag=null
+  b.oncontextmenu=e=>{e.preventDefault();call('expand')}
+  for(const [id,k] of Object.entries({pin:'pin',full:'show',abort:'stop',dismiss:'hide',collapse:'expand',talkNow:'listen'}))$(id).onclick=()=>call(k)
+  window.arise.events((k,v)=>{
+   if(k==='float'){
+     $('companion').querySelector('article').hidden=!v.expanded
+     $('quick').textContent=v.lastAnswer||'No response yet.'
+     $('pin').textContent=s.autoHide?'Pin':'Auto-hide'
+     document.body.dataset.state=v.speaking?'speak':!['off','wake'].includes(v.mode)?'listen':v.working?'busy':'idle'
+   }
+   if(k==='config')theme(v)
+   if(k==='partial')$('quick').textContent=v.text
+   if(k==='answer')$('quick').textContent=v.text
+  })
+  theme((await call('get')).config);return
+ }
+ media=voiceMedia(call,b=>{speaking=b;reflect()})
+ for(const key of Object.keys(tabs).filter(t=>t!=='settings')){
+   const b=button(tabs[key],()=>navigate(key),'nav',key);b.dataset.tab=key
+   document.querySelector('nav').append(b)
+ }
+ document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>navigate(b.dataset.tab))
+ $('compose').onclick=async()=>{await call('newChat');await update();navigate('chat');$('input').focus()}
+ $('min').onclick=()=>call('hide');$('stop').onclick=()=>call('stop')
+ $('listen').onclick=()=>call('listen')
+ $('inputForm').onsubmit=e=>{e.preventDefault();submit($('input').value)}
+ $('input').oninput=e=>{e.target.style.height='auto';e.target.style.height=e.target.scrollHeight+'px'}
+ $('input').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();submit(e.target.value)}}
+ document.onkeydown=e=>{if(e.key==='Escape'){media.clear();call('stop')}}
+ window.arise.events((key,v)=>{
+  switch(key){
+   case 'update':update();break
+   case 'config':theme(v);reflect();break
+   case 'mic':mic=v;reflect();break
+   case 'elapsed':$('latency').textContent=v.ms<1000?v.ms+' ms':(v.ms/1000).toFixed(1)+' s';break
+   case 'begin':
+    pending.add(v.id);partial=''
+    if(v.ack&&mic!=='live'&&s.mode!=='Concise'&&s.talk&&!speaking)media.say(({Friendly:'On it!',Formal:'Certainly.',Detailed:'I’ll check that now.',Professional:'On it.'})[s.mode]||'On it.',s)
+    reflect();break
+   case 'end':pending.delete(v.id);partial='';reflect();break
+   case 'partial':partial=v.text;if(tab==='chat')chat();break
+   case 'answer':partial='';if(!v.live&&mic!=='live'&&v.text!=='Updated.')media.say(v.text,s);break
+   case 'liveAnswer':partial='';break
+   case 'error':notice(v);break
+   case 'tab':navigate(v);break
+   case 'stop':case 'silence':case 'audioInterrupt':media.clear();break
+   case 'capture':media.capture(v);break
+   case 'pcm':media.output(v,s);break
+   case 'audioStop':media.stop();break
   }
-  node.append(...children.flat().filter((c) => c != null && c !== false));
-  return node;
+ })
+ await update();$('app').hidden=false;navigate('chat')
+ setInterval(reflect,10000)
+ await call('smoke',!!$('input')&&!!data.config)
 }
-const platformName = (platform) =>
-  platform === "darwin" ? "mac" : platform === "win32" ? "win" : "linux";
-// Corner shapes follow the system. Only macOS uses the round ones.
-function setPlatform(platform) {
-  document.documentElement.classList.add(platformName(platform));
-  if (platform !== "darwin") document.documentElement.classList.add("win");
-}
-const btn = (kind, text, onclick, props) =>
-  h("button.btn." + kind, { onclick, ...props }, text);
-const two = (...buttons) => h(".two", null, ...buttons);
-const round = (kind, label, name, onclick, props) =>
-  h(
-    "button.rnd" + (kind && "." + kind),
-    { "aria-label": label, title: label, onclick, ...props },
-    draw(name),
-  );
-const words = (title, detail, warn) =>
-  h(
-    "div",
-    null,
-    title,
-    detail && h("small" + (warn ? ".warn" : ""), null, detail),
-  );
-// A row that opens something. It shows its current value.
-const opens = (title, detail, onclick, { value, warn, ...props } = {}) =>
-  h(
-    "button.ln",
-    { onclick, ...props },
-    words(title, detail, warn),
-    h("span.r", null, value, draw("go")),
-  );
-const row = (title, detail, right, status) =>
-  h(
-    ".ln",
-    null,
-    status && h("span.st." + status),
-    words(title, detail),
-    right && h("span.r", null, right),
-  );
-// The whole row flips the switch. If saving fails it flips back and says why.
-function toggles(title, detail, on, change, props) {
-  const node = h(
-    "button.ln",
-    { role: "switch", "aria-checked": String(!!on), ...props },
-    words(title, detail),
-    h("span.r", null, h("span.sw")),
-  );
-  node.onclick = async () => {
-    const next = node.getAttribute("aria-checked") !== "true";
-    node.setAttribute("aria-checked", String(next));
-    node.disabled = true;
-    try {
-      await change(next);
-    } catch (error) {
-      node.setAttribute("aria-checked", String(!next));
-      throw error;
-    } finally {
-      node.disabled = false;
-    }
-  };
-  return node;
-}
-// One choice at a time. Arrow keys move, as in any radio group.
-function choose(group, options, current, change) {
-  const pick = async (node, value) => {
-    const before = options.find((o) => o.node.ariaChecked === "true");
-    mark(value);
-    node.focus();
-    try {
-      await change(value);
-    } catch (error) {
-      mark(before?.value);
-      throw error;
-    }
-  };
-  const mark = (value) => {
-    const chosen = options.some((o) => o.value === value);
-    for (const [i, o] of options.entries()) {
-      o.node.ariaChecked = String(o.value === value);
-      o.node.tabIndex = (chosen ? o.value === value : i === 0) ? 0 : -1;
-    }
-  };
-  for (const { node, value } of options) {
-    node.setAttribute("role", "radio");
-    node.onclick = () => pick(node, value);
-  }
-  group.setAttribute("role", "radiogroup");
-  group.onkeydown = (event) => {
-    const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[
-      event.key
-    ];
-    if (!step) return;
-    const list = options.filter((o) => !o.node.disabled);
-    const at = list.findIndex((o) => o.node === document.activeElement);
-    if (at < 0) return;
-    event.preventDefault();
-    const next = list[(at + step + list.length) % list.length];
-    next.node.click();
-  };
-  group.append(...options.map((o) => o.node));
-  mark(current);
-  return group;
-}
-const choices = (label, list, current, change) =>
-  choose(
-    h(".mds", { "aria-label": label }),
-    list.map(({ value, title, detail, badge, disabled }) => ({
-      value,
-      node: h(
-        "button.md",
-        { disabled },
-        h("i"),
-        h("span", null, title, detail && h("small", null, detail)),
-        badge && h("em", null, badge),
-      ),
-    })),
-    current,
-    change,
-  );
-const segments = (label, list, current, change) =>
-  choose(
-    h("span.seg", { "aria-label": label }),
-    list.map(([value, text]) => ({ value, node: h("button", null, text) })),
-    current,
-    change,
-  );
-const tip = (text, kind) => h("p.tip" + (kind ? "." + kind : ""), null, text);
-const safe = (text, warn) =>
-  h(".safe" + (warn ? ".warn" : ""), null, draw("lock"), h("span", null, text));
-const caps = (keys, kind) =>
-  h(
-    ".caps" + (kind ? "." + kind : ""),
-    null,
-    ...keys.map((k) => h("b", null, k)),
-  );
-// Errors cross from the main process with a technical prefix.
-const reason = (error) =>
-  error.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+initialize().catch(e=>{document.body.replaceChildren(element('p','Could not start ARISE. '+e.message))})
+

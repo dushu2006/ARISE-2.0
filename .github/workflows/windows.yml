@@ -1,0 +1,36 @@
+name: ARISE Windows
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - name: Verify Windows scripts
+        shell: powershell
+        run: |
+          Get-ChildItem app/*.ps1 | ForEach-Object {
+            $problems=$null
+            [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$problems)
+            if($problems){throw ($problems | Out-String)}
+          }
+      - run: npm run smoke
+      - run: npm run dist
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ARISE-Windows-x64
+          path: dist/*.exe
+          if-no-files-found: error
