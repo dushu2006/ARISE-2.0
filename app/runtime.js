@@ -22,6 +22,19 @@ function observation(old,now){
  const stable=old.text===now.text?old.stable+1:0
  return {busy:old.busy,stable,text:now.text,finished:!!(old.busy&&now.ready&&now.text.trim()&&stable>=2)}
 }
+// Bind data after routing. A topic such as "then press enter" cannot become another action.
+function withInput(step,command,input){
+ if(!command.includes('{{input}}'))return step
+ if(!input||input.length>2000)throw Error('Run this workflow with a short input. Try “run skill NAME with TOPIC”.')
+ let field
+ if(['note','pdf','document','spreadsheet'].includes(step.action))field='text'
+ else if(step.action==='search')field='query'
+ else if(step.action!=='research')throw Error('Workflow input is only available in research, search or document body text.')
+ const raw=field?step.value[field]:step.value
+ if(raw.split('{{input}}').length!==command.split('{{input}}').length)throw Error('Keep workflow input out of file names and commands.')
+ const value=raw.replaceAll('{{input}}',()=>input)
+ return {...step,value:field?{...step.value,[field]:value}:value}
+}
 class Runtime{
  constructor(api){Object.assign(this,api);this.jobs=new Map();this.desktopOwner=null;this.ticking=false;this.last=null}
  abort(id){for(const [k,j] of this.jobs)if(!id||id===k)j.controller.abort()}
@@ -44,23 +57,23 @@ class Runtime{
      if(t.due>Date.now()||!this.store.removeTimer(t.id))continue
      if(t.data.command){
        if(Date.now()-t.due>60000)this.say('Missed scheduled task. Review before running: '+t.data.command)
-       else void this.run(t.data.command,'timer')
+       else void this.run(t.data.command,'timer',t.data.target)
      }else this.say(t.data.note)
    }}finally{this.ticking=false}
  }
  say(text,live=false){
    this.store.chat('assistant',text);this.emit('answer',{text,live});this.emit('update')
  }
- async run(raw,source='direct'){
+ async run(raw,source='direct',savedTarget=null){
    let goal=String(raw).trim()
    if(!goal||goal.length>16000)return 'Enter a shorter request.'
    const s=this.store.settings()
-   const t=this.win.target()
+   const t=savedTarget||this.win.target()
    const first=route(goal,t?.scope,s.bindings)
    if(first.action==='stop'){this.abort();this.emit('stop');return 'Stopped.'}
-   if(this.jobs.size>=8){this.say('Eight active tasks. Pause or cancel a task first.');return 'Busy'}
+   if(this.jobs.size>=8){this.say('Eight active tasks. Cancel a task first.');return 'Busy'}
    const controller=new AbortController(),signal=controller.signal
-   const j={goal,id:randomUUID(),target:t,controller,signal,source,s,history:this.store.history(12),memory:this.store.get('memory',[]),commands:[],steps:[],unsafe:false}
+   const j={goal,id:randomUUID(),target:t,controller,signal,source,s,history:this.store.history(12),memory:s.history?this.store.get('memory',[]):[],commands:[],steps:[],unsafe:false}
    this.jobs.set(j.id,j)
    this.store.chat('user',goal);this.state(j,'running')
    this.emit('begin',{id:j.id,ack:!['quiet','control','hello'].includes(first.action)&&source!=='live'})
@@ -68,17 +81,20 @@ class Runtime{
    try{
      const result=await this.resolve(j,goal)
      await this.gate(j)
-     if(j.steps.length&&j.steps.every(x=>repeatable.has(x.action))&&!j.unsafe){
+     if(j.steps.length&&j.steps.every(x=>repeatable.has(x.action))&&!j.unsafe&&!j.repeated&&source!=='timer'){
        this.last={goal:j.repeated||goal,handle:j.target?.handle,scope:j.target?.scope,at:Date.now()}
        if(s.history)this.store.set('last',this.last)
      }
-     if(s.learn&&s.history&&j.dynamic&&j.commands.length&&j.steps.every(x=>!['message','type','timer','delay','watch','remember'].includes(x.action))){
+     if(j.steps.some(x=>['message','type','click','delay'].includes(x.action))){
+       this.last=null;this.store.set('last',null)
+     }
+     if(s.learn&&s.history&&source==='direct'&&!j.repeated&&!j.unsafe&&j.dynamic&&j.commands.length&&j.steps.every(x=>!['message','type','timer','delay','watch','remember','read','vision'].includes(x.action))){
        this.store.learn(goal,j.commands,false,j.steps.every(x=>lowRisk.has(x.action)))
      }
      const status=j.unsafe?'unconfirmed':'completed'
      this.state(j,status,result)
      this.emit('elapsed',{ms:Math.round(performance.now()-start),id:j.id})
-     if(first.action!=='control'||first.value!=='clear history')this.say(result,source==='live')
+     if(first.action!=='control')this.say(result,source==='live')
      return result
    }catch(e){
      const message=signal.aborted?'Stopped. Completed actions were not reversed.':String(e.message||'Operation failed.').slice(0,500)
@@ -90,22 +106,26 @@ class Runtime{
  async resolve(j,goal){
    let step=route(goal,j.target?.scope,j.s.bindings)
    if(step.action==='repeat'){
-     const last=this.last||this.store.get('last',null)
+     const last=this.last||(j.s.history?this.store.get('last',null):null)
      if(!last||Date.now()-last.at>3600000)throw Error('Which task should I repeat?')
      if(last.handle&&j.target?.handle!==last.handle&&interactive.has(route(last.goal,last.scope,j.s.bindings).action))throw Error('The target changed. Select the original window or give a new instruction.')
      goal=j.repeated=last.goal
      step=route(goal,j.target?.scope,j.s.bindings)
      j.source='repeat'
    }
-   const skill=this.store.skill(step.action==='skill'?step.value:goal)
+   let skill=this.store.skill(step.action==='skill'?step.value:goal),input
+   if(step.action==='skill'&&!skill){
+     const pair=/^(.+?)\s+with\s+(.+)$/i.exec(step.value)
+     if(pair){skill=this.store.skill(pair[1]);input=pair[2].trim()}
+   }
    if(step.action==='skill'||(step.action==='model'&&skill?.approved)){
      if(!skill?.approved)throw Error('No approved workflow with that name.')
-     return this.sequence(j,skill.data,'skill')
+     return this.sequence(j,skill.data,'skill',input)
    }
    if(step.action==='model'){
      const clauses=goal.split(/\s+(?:and then|then)\s+/i)
      if(clauses.length>1&&clauses.every(c=>route(c,j.target?.scope,j.s.bindings).action!=='model')){
-       j.dynamic=true;return this.sequence(j,clauses,'direct')
+       j.dynamic=true;return this.sequence(j,clauses,j.source)
      }
      this.state(j,'planning')
      const context='Current app context: '+(j.target?.scope||'unknown')+'. Shortcuts available: '+Object.keys(groups[j.target?.scope]||{}).join(', ')
@@ -137,18 +157,19 @@ class Runtime{
    }
    return done.join('\n')
  }
- async sequence(j,commands,mode){
+ async sequence(j,commands,mode,input){
    if(!commands.length||commands.length>20)throw Error('Break this task into groups of up to 20 actions.')
    const denied=new Set(['disabled','model','answer','skill','watch','hello','control','stop','repeat','remember','delay','quiet'])
-   const check=commands.map(c=>route(c,j.target?.scope,j.s.bindings))
+   const parse=c=>withInput(route(c,j.target?.scope,j.s.bindings),c,input)
+   const check=commands.map(parse)
    if(check.some(s=>denied.has(s.action)&&!(s.action==='model'&&check.some(x=>x.action==='open'))))throw Error('The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
    const results=[]
    for(let i=0;i<commands.length;i++){
      await this.gate(j)
-     const command=commands[i],step=route(command,j.target?.scope,j.s.bindings)
+     const command=commands[i],step=parse(command)
      if(denied.has(step.action))throw Error('Window or command changed. Remaining actions stopped.')
      this.state(j,'running','Step '+(i+1)+' of '+commands.length+' · '+command.slice(0,110))
-     if(['document','pdf','note','spreadsheet'].includes(step.action)&&step.value.text.includes('{{result}}')){
+     if(['document','pdf','note','spreadsheet'].includes(step.action)&&command.includes('{{result}}')&&step.value.text.includes('{{result}}')){
        if(!results.length)throw Error('Missing input for document generation.')
        step.value.text=step.value.text.replaceAll('{{result}}',()=>results.at(-1))
      }
@@ -207,7 +228,14 @@ class Runtime{
       this.emit('silence');return 'Silent until '+new Date(Date.now()+v).toLocaleString()+'.'
     }
     case 'timer':case 'delay':{
-      const due=this.store.schedule(v.ms,v)
+      if(a==='delay'){
+       const cmd=route(v.command,t?.scope,s.bindings)
+       if(!['timer','info','settings','open','site','research','search','system'].includes(cmd.action)){
+         if(!t&&interactive.has(cmd.action))throw Error('Select the target application before scheduling.')
+         v.target=t
+       }
+     }
+     const due=this.store.schedule(v.ms,v)
       return 'Scheduled for '+new Date(due).toLocaleString()+'. ARISE must be running.'
     }
     case 'remember':{
@@ -216,6 +244,7 @@ class Runtime{
     }
     case 'watch':return this.watch(j,v)
     case 'open':{
+     if(s.localOnly&&v==='browser')throw Error('Offline mode blocks web navigation. Launch a named browser instead.')
      const result=await this.win.launch(v,s.manual,signal);if(result.includes('could not confirm'))j.unsafe=true
      return result
     }
@@ -235,6 +264,7 @@ class Runtime{
      await this.external(a==='site'?sites[v]:searchUrl(v));return 'Sent the request to your default browser.'
     }
     case 'screenshot':case 'vision':{
+     if(t)this.win.check(t,signal,false)
      if(a==='vision'&&!s.vision)throw Error('Enable screen analysis in Privacy first.')
      const {image}=await this.win.capture(t,signal,s.display)
      if(a==='screenshot'){this.win.clipboard.writeImage(image);return 'Screenshot copied to the clipboard.'}

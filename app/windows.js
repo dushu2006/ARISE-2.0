@@ -189,7 +189,7 @@ function desktop(electron){
    }
    throw Error('Unsupported desktop step.')
  }
- return {target,inspect,scan,launch,dispatch,capture,check,apps:()=>catalog,clipboard}
+ return {userInput:()=>input.typing()||input.pressing(),target,inspect,scan,launch,dispatch,capture,check,apps:()=>catalog,clipboard}
 }
 module.exports={desktop,matchApp,ps,exe}
 

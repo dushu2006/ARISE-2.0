@@ -1,6 +1,7 @@
 'use strict'
 const {binding,validChord,labels}=require('./catalog')
 const references={
+ explorer:'https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows',
  general:'https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows',
  excel:'https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel',
  powerpoint:'https://support.microsoft.com/en-us/accessibility/powerpoint/use-keyboard-shortcuts-to-create-powerpoint-presentations',

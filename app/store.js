@@ -11,7 +11,7 @@ const defaults={
 }
 class Store{
  constructor(file,vault){
-   this.db=new DatabaseSync(file);this.vault=vault
+   this.db=new DatabaseSync(file);this.vault=vault;this.temporary=[]
    this.db.exec('PRAGMA journal_mode=WAL;PRAGMA busy_timeout=2000;PRAGMA secure_delete=ON;'+
     'CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY,v TEXT);'+
     'CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,role TEXT,body TEXT,at INTEGER);'+
@@ -22,7 +22,7 @@ class Store{
  }
  encode(v){return this.vault.encryptString(JSON.stringify(v)).toString('base64')}
  decode(s){return JSON.parse(this.vault.decryptString(Buffer.from(s,'base64')))}
- set(k,v){this.db.prepare('INSERT OR REPLACE INTO kv VALUES (?,?)').run(k,this.encode(v))}
+ set(k,v){if(k==='startChat'||(k==='settings'&&!!v.history!==this.settings().history))this.temporary=[];this.db.prepare('INSERT OR REPLACE INTO kv VALUES (?,?)').run(k,this.encode(v))}
  get(k,d){const r=this.db.prepare('SELECT v FROM kv WHERE k=?').get(k);return r?this.decode(r.v):d}
  settings(){return {...structuredClone(defaults),...this.get('settings',{})}}
  public(){
@@ -32,11 +32,15 @@ class Store{
   return s
  }
  chat(role,body){
-   if(!this.settings().history)return
+   if(!this.settings().history){
+     this.temporary.push({role,body,at:Date.now()})
+     this.temporary=this.temporary.slice(-80)
+     return
+   }
    this.db.prepare('INSERT INTO chat(role,body,at) VALUES(?,?,?)').run(role,this.encode(body),Date.now())
    this.db.exec('DELETE FROM chat WHERE id <= (SELECT MAX(id)-500 FROM chat)')
  }
- history(n=80){return this.db.prepare('SELECT * FROM chat WHERE at>=? ORDER BY id DESC LIMIT ?').all(this.get('startChat',0),n).reverse().map(i=>({...i,body:this.decode(i.body)}))}
+ history(n=80){if(!this.settings().history)return this.temporary.slice(-n);return this.db.prepare('SELECT * FROM chat WHERE at>=? ORDER BY id DESC LIMIT ?').all(this.get('startChat',0),n).reverse().map(i=>({...i,body:this.decode(i.body)}))}
  task(id,goal,state,detail=''){
    this.db.prepare('INSERT OR REPLACE INTO tasks VALUES(?,?,?,?,?)').run(id,this.encode(this.settings().history?goal:'Private task'),state,this.encode(this.settings().history?detail:''),Date.now())
    this.db.exec("DELETE FROM tasks WHERE state NOT IN ('running','approval','paused','watching') AND id NOT IN (SELECT id FROM tasks ORDER BY at DESC LIMIT 100)")
@@ -64,7 +68,7 @@ class Store{
  }
  skills(){return this.db.prepare('SELECT name,n,approved FROM skills WHERE n>=2 OR approved=1 ORDER BY name').all().map(s=>this.skill(s.name))}
  eraseSkill(name){this.db.prepare('DELETE FROM skills WHERE name=?').run(normalize(name))}
- clear(){this.db.exec("DELETE FROM chat;DELETE FROM tasks;DELETE FROM kv WHERE k IN ('last','memory'); DELETE FROM skills WHERE approved=0; PRAGMA wal_checkpoint(TRUNCATE)")}
+ clear(){this.temporary=[];this.db.exec("DELETE FROM chat;DELETE FROM tasks;DELETE FROM kv WHERE k IN ('last','memory'); DELETE FROM skills WHERE approved=0; PRAGMA wal_checkpoint(TRUNCATE)")}
  close(){this.db.close()}
 }
 module.exports={Store,defaults}

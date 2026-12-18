@@ -25,11 +25,25 @@ npm start
 - For multilingual input use a running multilingual whisper.cpp server on loopback, e.g. `http://127.0.0.1:8080/inference`. Leave that field empty for Windows dictation. Recognition accuracy depends on installed languages and the model. Wake recognition is local and does not identify the speaker.
 - Use “research Windows keyboard shortcuts” to try an isolated background browser. Search sites can block automated visitors. ARISE only summarizes readable pages and includes retrieved source links. Check important answers against their sources.
 - Try “save note meeting: Call the team”, “create document ideas: First draft”, “create spreadsheet budget: Item,Price” and “list files”. Outputs go to Documents/ARISE. Writes refuse existing filenames. A CSV body can contain multiple lines. Plain text, Word, PDF and single-sheet Excel output are supported.
-- Add commands in Skills, one per line. Run with “run skill NAME”. Unknown tasks use an eligible model to propose a bounded sequence. Unsupported steps are rejected. Tool names, not executable scripts, drive desktop actions. Eligible repeated sequences can become saved suggestions or low-risk shortcuts. Changes never grant a new permission.
+- Add commands in Skills, one per line. Run with “run skill NAME”. Use “run skill briefing with electric vehicles” for a workflow named “briefing” with the steps below. Changing the topic never inserts a new action. Existing documents are preserved.
+
+  ```text
+  research {{input}}
+  create document briefing: {{result}}
+  ```
+
+- Unknown tasks use an eligible model to propose a bounded sequence. Unsupported steps are rejected. Tool names, not executable scripts, drive desktop actions. Eligible repeated sequences can become saved suggestions or low-risk shortcuts. Changes never grant a new permission.
+
+## Personalization and examples
+
+- Say “fix shortcut for vscode command palette” or use **Check & suggest** after editing a mapping. Online checks require an eligible model and a readable vendor page. Review the proposed keys and source before saving. A changed local keymap may differ from published defaults. You can restore the built-in mapping.
+- Repeated successful dynamic plans with the same name and steps can be reused after two consistent runs. Only a small set of low-risk actions can be approved automatically. Other eligible plans appear for review. Automatic learning skips messages, text entry and screen contents.
+- Try “set brightness to 60 percent”, “dark mode”, “storage status”, “open Bluetooth settings”, “snap left” or “in five minutes make it smaller”. Brightness requires a supported panel. A scheduled window action keeps the original target and checks that the process still owns the window.
+- Disable saved history for a temporary conversation. Starting a new chat or exiting discards those temporary messages. The setting preserves previous saved history. Explicit timers, saved workflows, settings and files are separate. Use “clear history” to remove chat history, memories and unapproved suggestions.
 
 ## Background work and limitations
 
-**WhatsApp Desktop** · Try “WhatsApp Alice: I’ll join in five minutes” using a test contact only. A review is required. The adapter uses Windows UI Automation instead of injecting keys into your focused editor. It requires a running, accessible WhatsApp Desktop window exposing an exact contact, header, empty writable input and enabled Send control in English. It can fail on minimized, localized, virtualized or redesigned clients. A send invocation is not proof of delivery. Check the conversation before retrying.
+**WhatsApp Desktop** · Try “WhatsApp Alice: I’ll join in five minutes” using a test contact only. A review is required. The adapter uses Windows UI Automation instead of injecting keys into your focused editor. It attempts a minimized launch of the recognized Microsoft Store app if necessary. Windows or the app may still activate a new window. For background use, start WhatsApp first. This requires an accessible WhatsApp Desktop window exposing an exact contact, header, empty writable input and enabled Send control in English. It can fail on minimized, localized, virtualized or redesigned clients. A send invocation is not proof of delivery. Check the conversation before retrying.
 
 **Editor watching** · Start generating a response and select its window. Say “tell me when the response finishes” while the Stop control is visible. ARISE observes an accessible busy → ready transition plus stable text and times out after an hour. “Watch this response and review it” asks for a full accessible chat document. Include “send a correction” to permit one reviewed follow-up proposal. Some editors hide their transcript or controls. A generic UI signal is not proof that generated code is correct.
 

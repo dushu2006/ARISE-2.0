@@ -65,6 +65,7 @@ function emit(event,data){
    }
  }
  if(event==='control'){
+   if(data==='clear history'){lastAnswer='';expanded=false;floating()}
    if(data==='skills')showHome('skills')
    else if(data==='open arise settings')showHome('settings')
    else if(data.startsWith('show ')){expanded=true;hidden=false;if(home.isVisible())send(home,'tab','chat');else floating(true)}
@@ -75,13 +76,16 @@ function emit(event,data){
      sendBoth('silence');sendBoth('config',store.public())
    }
  }
- if(event==='mic')floating()
+ if(event==='error'&&!home.isVisible()&&prefs().notify&&prefs().quiet<Date.now()&&Notification.isSupported()){
+   new Notification({title:'ARISE · Check settings',body:String(data).slice(0,150),silent:true}).show()
+ }
+ if(event==='mic'){if(!['off','wake'].includes(data))hidden=false;floating()}
  if(event==='silence')sendBoth('config',store.public())
  if(['audioStop','pcm','capture','audioInterrupt'].includes(event))send(home,event,data)
  else sendBoth(event,data)
 }
 function snapshot(){
- return {displays:screen.getAllDisplays().map((d,i)=>[String(d.id),d.label||'Display '+(i+1)]),config:store.public(),jobs:store.tasks(),messages:store.history(),skills:store.skills(),timers:store.timers(),memory:store.get('memory',[]),apps:win.apps().map(x=>x.name),groups,labels,endpoints,mode:voice.mode,root}
+ return {docs:Object.fromEntries(Object.keys(groups).map(id=>[id,require('./updates').docsFor(id)])),displays:screen.getAllDisplays().map((d,i)=>[String(d.id),d.label||'Display '+(i+1)]),config:store.public(),jobs:store.tasks(),messages:store.history(),skills:store.skills(),timers:store.timers(),memory:store.get('memory',[]),apps:win.apps().map(x=>x.name),groups,labels,endpoints,mode:voice.mode,root}
 }
 let approvals=Promise.resolve()
 function ask(detail,signal){
@@ -113,6 +117,7 @@ function settings(values){
  if(next.localOnly&&next.modelMode==='live')throw Error('Gemini Live requires online access.')
  if(next.modelMode==='live'&&!store.get('liveKey',''))throw Error('Save your Gemini Live API key first.')
  if(next.startup!==s.startup)app.setLoginItemSettings({openAtLogin:next.startup,args:['--background']})
+ if(next.history!==s.history){lastAnswer='';expanded=false;rt.last=null;rt.abort()}
  if(next.localOnly!==s.localOnly||next.vision!==s.vision||next.allowFallback!==s.allowFallback){rt.abort()}
  change(next,true);bind()
 }
@@ -124,7 +129,7 @@ async function ipc(event,key,value){
  const s=prefs()
  switch(key){
  case 'get':return isOrb?{config:store.public(),mode:voice.mode}:snapshot()
- case 'newChat':if(rt.jobs.size)throw Error('Finish or stop current tasks first.');rt.last=null;store.set('last',null);store.set('startChat',Date.now());emit('update');return
+ case 'newChat':if(rt.jobs.size)throw Error('Finish or stop current tasks first.');lastAnswer='';rt.last=null;store.set('last',null);store.set('startChat',Date.now());emit('update');return
  case 'command':if(typeof value==='string')return rt.run(value);break
  case 'stop':rt.abort(value||undefined);if(!value){voice.idle();emit('stop')}return
  case 'pause':return rt.pause(value.id,!!value.paused)
@@ -134,7 +139,7 @@ async function ipc(event,key,value){
  case 'audioError':if(value===voice.epoch)voice.fail('Microphone unavailable. Check Windows microphone settings.');return
  case 'silence':change({...s,quiet:0});return
  case 'save':return settings(value)
- case 'liveKey':store.set('liveKey',String(value).trim());voice.idle();emit('update');return
+ case 'liveKey':store.set('liveKey',String(value).trim());if(!value&&s.modelMode==='live')change({...s,modelMode:'standard'});voice.idle();emit('update');return
  case 'profile':{
    const item=profile(value,s.profiles.find(x=>x.id===value.id))
    change({...s,profiles:[item,...s.profiles.filter(x=>x.id!==item.id)]});return
@@ -218,6 +223,7 @@ async function smokeTest(){
  assert.match(sample,/logical processors/)
  assert(store.history().some(x=>x.body===sample))
  console.log('ARISE_CHECK local routing and readback')
+ if(process.env.GITHUB_ACTIONS==='true'&&!app.isPackaged)await require('../checks/editor')(win,base)
 }
 function start(){
  if(process.platform!=='win32'){dialog.showErrorBox('ARISE','This build supports Windows x64 only.');return app.quit()}
@@ -249,7 +255,13 @@ function start(){
    bind();voice.idle()
    win.scan().then(()=>emit('update')).catch(e=>send(home,'error',e.message))
    tick=setInterval(()=>rt.tick().catch(e=>send(home,'error',e.message)),950)
-   frontTick=setInterval(()=>win.target(),350)
+   frontTick=setInterval(()=>{
+     win.target()
+     if(!orb.isVisible()||!prefs().autoHide||!win.userInput())return
+     const p=screen.getCursorScreenPoint(),b=orb.getBounds()
+     if(p.x>=b.x&&p.x<b.x+b.width&&p.y>=b.y&&p.y<b.y+b.height)return
+     expanded=false;hidden=true;orb.hide()
+   },180)
  })
  if(smoke)setTimeout(()=>app.exit(1),55000)
  screen.on('display-removed',()=>{dragPos=null;floating()})

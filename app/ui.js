@@ -140,9 +140,9 @@ function draw(){
  }
  if(tab==='skills'){
    intro('Skills & shortcuts','Run reusable instructions, customize app shortcuts or inspect a suggested workflow before saving it.')
-   const name=field('Skill name'),steps=field('Steps, one command per line','area');steps.input.placeholder='open calculator\nmaximize'
+   const name=field('Skill name'),arg=field('Input for the next run'),steps=field('Steps, one command per line','area');steps.input.placeholder='open calculator\nmaximize'
    page.append(panel(h('Workflows'),name.el,steps.el,button('Save workflow',()=>save('skill',{name:name.val,steps:steps.val.split('\n').map(s=>s.trim()).filter(Boolean)}),'primary'),
-    ...data.skills.map(x=>item(x.name,x.data.join(' → '),button(x.approved?'Run':'Approve',()=>x.approved?submit('run skill '+x.name):save('skill',{name:x.name,steps:x.data})),button('Edit',()=>{name.input.value=x.name;steps.input.value=x.data.join('\n')}),button('Remove',()=>save('dropSkill',x.name),'warn')))))
+    p('Use {{input}} as a search topic or inside document text. Use {{result}} to insert the previous result. Say “run skill NAME with TOPIC”.'),arg.el,...data.skills.map(x=>item(x.name,x.data.join(' → '),button(x.approved?'Run':'Approve',()=>x.approved?submit('run skill '+x.name+(x.data.some(c=>c.includes('{{input}}'))&&arg.val?' with '+arg.val:'')):save('skill',{name:x.name,steps:x.data})),button('Edit',()=>{name.input.value=x.name;steps.input.value=x.data.join('\n')}),button('Remove',()=>save('dropSkill',x.name),'warn')))))
    const scope=field('Application','select','general',Object.keys(data.groups).map(x=>[x,data.labels[x]||x[0].toUpperCase()+x.slice(1)])),phrase=field('Spoken command'),key=field('Keys, e.g. ctrl+shift+p'),list=box('')
    const map=chord=>save('bindings',{scope:scope.val,phrase:phrase.val.toLowerCase(),chord})
    function fill(){
@@ -150,10 +150,9 @@ function draw(){
     list.replaceChildren(...Object.entries(all).map(([n,k])=>item(n,Object.hasOwn(overrides,n)?'Custom':'',element('kbd',k||'Disabled'),button('Edit',()=>{phrase.input.value=n;key.input.value=k;key.input.focus()}))))
    }
    scope.input.onchange=fill;fill()
-   page.append(panel(h('Keyboard mappings'),scope.el,box('grid',phrase.el,key.el),row(button('Apply',()=>map(key.val.toLowerCase()),'primary'),button('Disable',()=>map('')),button('Restore default',()=>map(null)),button('Check documentation',()=>call('openSource',docLink(scope.val)))),p('Defaults depend on app version, language and active panel. Changes apply immediately. Use “new Gemini chat” for direct navigation.'),list))
+   page.append(panel(h('Keyboard mappings'),scope.el,box('grid',phrase.el,key.el),row(button('Apply',()=>map(key.val.toLowerCase()),'primary'),button('Disable',()=>map('')),button('Restore default',()=>map(null)),button('Check & suggest',()=>phrase.val.trim()?submit('fix shortcut for '+scope.val+' '+phrase.val):notice('Select a shortcut to check first.')),button('Documentation',()=>call('openSource',data.docs[scope.val]))),p('Defaults depend on app version, language and active panel. Changes apply immediately. Use “new Gemini chat” for direct navigation.'),list))
  }
 }
-function docLink(scope){return ({resolve:'https://www.blackmagicdesign.com/products/davinciresolve/keyboard',vscode:'https://code.visualstudio.com/docs/reference/default-keybindings',photoshop:'https://helpx.adobe.com/photoshop/using/default-keyboard-shortcuts.html',premiere:'https://helpx.adobe.com/premiere-pro/using/keyboard-shortcuts.html',chatgpt:'https://help.openai.com/',gemini:'https://support.google.com/gemini/',excel:'https://support.microsoft.com/en-us/accessibility/excel/keyboard-shortcuts-in-excel'})[scope]||'https://support.microsoft.com/en-us/accessibility/windows/keyboard-shortcuts-in-windows'}
 function submit(t){
  if(!t.trim())return
  navigate('chat');$('input').value='';$('input').style.height=''
