@@ -126,10 +126,11 @@ function reflect() {
   $('listen').querySelector('span').textContent = ['off', 'wake'].includes(mic) ? 'Speak' : 'End voice'
   $('listen').classList.toggle('accent', !['off', 'wake'].includes(mic))
   $('stop').hidden = !pending.size && !speaking
+  const liveHost=s.modelMode==='realtime'?new URL(s.profiles.find(x=>x.id===s.realtimeProfile)?.url||'https://unknown').host:'Gemini'
   $('status').textContent = (s.quiet > Date.now() ? 'Quiet until ' + new Date(s.quiet).toLocaleTimeString() +
     '   ' : '') + ({
-    live: 'Live · audio shared with Gemini',
-    connecting: 'Connecting to Gemini…',
+    live: 'Live · audio shared with '+liveHost+(pending.size?' · '+pending.size+' pending':''),
+    connecting: 'Connecting to '+liveHost+'…',
     whisper: 'Listening · local Whisper',
     command: 'Listening…',
     transcribing: 'Transcribing…',
@@ -333,8 +334,8 @@ function draw() {
           keys.input.value = '';
           only.input.checked=!!m.voiceOnly; lookup.refresh(); model.input.focus()
         }), button('Remove', () => save('removeProfile', m.id), 'warn')))
-    const provider = field('Provider', 'select', 'Ollama', Object.keys(data.endpoints)),
-      url = field('OpenAI-compatible API base', 'text', data.endpoints.Ollama),
+    const provider = field('Provider', 'select', '', [['','Choose a provider'],...Object.keys(data.endpoints)]),
+      url = field('OpenAI-compatible API base', 'text', ''),
       model = field('Model ID'),
       only = field('Voice-only connection · exclude from chat and vision','checkbox',false), vision = field('Vision capable', 'checkbox', false),
       keys = field('API keys, one per line', 'area')
@@ -342,7 +343,7 @@ function draw() {
     url.input.readOnly=true
     provider.input.onchange = () => {
       url.input.readOnly=provider.val!=='Custom'
-      url.input.value = data.endpoints[provider.val]; model.input.value=''; lookup.schedule();
+      url.input.value = data.endpoints[provider.val]||''; model.input.value=''; lookup.schedule();
       keys.input.value = ''
     }
     const liveKey = field(s.hasLiveKey ? 'Replace saved Gemini Live key' : 'Gemini Live API key', 'password'),
@@ -361,7 +362,16 @@ function draw() {
         select.input.replaceChildren(new Option('Choose a model or enter an ID',''))
         status.textContent='Fetching models…'
         try{
-          const {models,failed}=await call('discover',params())
+          const request=params()
+          if(!request.geminiLive&&!request.provider&&!request.saved || request.saved&&!request.id){
+            status.textContent='Choose a connection to list models.'
+            return
+          }
+          if(!request.saved&&!request.geminiLive&&!request.id&&!request.keys&&!['Ollama','LMStudio'].includes(request.provider)&&!(request.provider==='Custom'&&request.url)){
+            status.textContent='Enter the API connection details to fetch models.'
+            return
+          }
+          const {models,failed}=await call('discover',request)
           if(id!==revision)return
           for(const m of models)select.input.append(new Option(m,m))
           if(models.includes(target.val))select.input.value=target.val
@@ -376,9 +386,8 @@ function draw() {
       return {refresh,schedule,el:box('',select.el,row(button('Refresh models',refresh),status),target.el)}
     }
     const lookup=catalog(model,()=>({id:editing,provider:provider.val,url:url.val,keys:keys.val}))
-        url.input.oninput=()=>{keys.input.value='';lookup.schedule()}
+    url.input.oninput=()=>{keys.input.value='';lookup.schedule()}
     keys.input.oninput=lookup.schedule
-    lookup.schedule()
     const google=catalog(liveModel,()=>({geminiLive:true,keys:liveKey.val}))
     liveKey.input.oninput=google.schedule
     if(s.hasLiveKey&&!s.localOnly)google.refresh()
@@ -599,6 +608,7 @@ async function initialize() {
     const meter = $('inputLevel');
     if (meter) meter.value = level
   })
+  let lastAudio=0,acknowledging=false
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
     const b = button(tabs[key], () => navigate(key), 'nav', key);
@@ -670,6 +680,15 @@ async function initialize() {
         break
       case 'begin':
         pending.add(v.id);
+        if(v.liveTask&&mic==='live'&&pending.size===1){
+          const before=lastAudio
+          setTimeout(()=>{
+            if(pending.has(v.id)&&mic==='live'&&!speaking&&lastAudio===before&&s.talk&&s.quiet<Date.now()&&s.mode!=='Concise'){
+              acknowledging=true
+              media.say('On it.',{...s,modelMode:'standard'})
+            }
+          },1300)
+        }
         partial = ''
         if (v.ack && mic !== 'live' && s.mode !== 'Concise' && s.talk && !speaking) media.say(({
           Friendly: 'On it!',
@@ -710,12 +729,14 @@ async function initialize() {
       case 'stop':
       case 'silence':
       case 'audioInterrupt':
-        media.clear();
+        acknowledging=false;lastAudio++;media.clear();
         break
       case 'capture':
         media.capture(v);
         break
       case 'pcm':
+        lastAudio++
+        if(acknowledging){acknowledging=false;if(speaking)media.clear()}
         media.output(v, s);
         break
       case 'audioStop':

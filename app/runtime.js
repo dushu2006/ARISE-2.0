@@ -194,6 +194,7 @@ class Runtime {
     this.state(j, 'running')
     this.emit('begin', {
       id: j.id,
+      liveTask:source==='live'&&!['quiet','control','hello'].includes(first.action),
       ack: !['quiet', 'control', 'hello'].includes(first.action) && source !== 'live'
     })
     const start = performance.now()
