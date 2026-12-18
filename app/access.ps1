@@ -75,6 +75,8 @@ if ($q.op -eq 'find'){
  @{x=$p.X;y=$p.Y}|ConvertTo-Json -Compress
  return
 }
+$buttonCount=0
+$visibleButtons=0
 $busy=$false
 $ready=$false
 $lines=New-Object 'System.Collections.Generic.List[string]'
@@ -82,7 +84,9 @@ foreach($c in $all){
  if($c.Current.IsPassword){continue}
  $label=$c.Current.Name
  $type=$c.Current.ControlType.ProgrammaticName
+ if ($type -match 'Button'){$buttonCount++}
  if ($type -match 'Button' -and !$c.Current.IsOffscreen){
+  $visibleButtons++
   if ($label -match '^(Stop generating|Stop response|Cancel generation|Stop request|Cancel response|Stop)$'){$busy=$true}
   if ($label -match '^(Send|Send message|Submit|Send request|Retry|Regenerate)$'){$ready=$true}
  }
@@ -143,4 +147,4 @@ if ($q.op -eq 'followup'){
  Invoke-One $btn
 }
 $body=$lines -join [Environment]::NewLine
-@{busy=$busy;ready=$ready;full=$complete;text=$body.Substring(0,[Math]::Min($body.Length,60000))}|ConvertTo-Json -Compress
+@{controlCount=@($all).Count;buttons=$buttonCount;visibleButtons=$visibleButtons;busy=$busy;ready=$ready;full=$complete;text=$body.Substring(0,[Math]::Min($body.Length,60000))}|ConvertTo-Json -Compress
