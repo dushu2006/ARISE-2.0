@@ -28,7 +28,33 @@ function sentenceStream(say) {
   }
 }
 
-function voiceMedia(call, onTalk) {
+// 16 kHz mono frames. Require sustained energy and keep a short lead-in.
+function speechGate() {
+  let floor = .001,
+    voiced = 0,
+    quiet = 0,
+    total = 0,
+    started = false
+  return (rms, n) => {
+    total += n
+    const active = rms > Math.max(.003, Math.min(.028, floor * 2.6))
+    if (!started && !active) floor += .12 * (rms - floor)
+    if (active) {
+      voiced += n
+      quiet = 0
+      if (voiced >= 2400) started = true
+    } else {
+      quiet += n
+      if (quiet > 1600) voiced = 0
+    }
+    if (!started && total >= 240000) return 'silent'
+    if (started && quiet >= 22400) return 'done'
+    if (total >= 2880000) return 'limit'
+    return started ? 'speech' : 'waiting'
+  }
+}
+
+function voiceMedia(call, onTalk, onLevel = () => {}) {
   let ctx, stream, processor, mic, epoch = 0,
     next = 0,
     queue = [],
@@ -113,6 +139,7 @@ function voiceMedia(call, onTalk) {
 
   function stop() {
     epoch++;
+    onLevel(0)
     processor?.disconnect();
     mic?.disconnect();
     stream?.getTracks().forEach(t => t.stop())
@@ -157,6 +184,7 @@ function voiceMedia(call, onTalk) {
   }
   async function capture({
     mode,
+    microphone,
     id
   }) {
     stop();
@@ -164,6 +192,11 @@ function voiceMedia(call, onTalk) {
     try {
       const acquired = await navigator.mediaDevices.getUserMedia({
         audio: {
+          ...(microphone ? {
+            deviceId: {
+              exact: microphone
+            }
+          } : {}),
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
@@ -183,9 +216,13 @@ function voiceMedia(call, onTalk) {
       mic = ctx.createMediaStreamSource(stream);
       processor = ctx.createScriptProcessor(1024, 1, 1)
       const parts = [];
-      let count = 0,
-        loud = false,
-        silent = 0
+      let count = 0
+      const gate = speechGate()
+      if (mode !== 'live') await call('inputReady', {
+        id,
+        mode
+      })
+      if (token !== epoch) return
       processor.onaudioprocess = e => {
         if (epoch !== token) return
         const x = e.inputBuffer.getChannelData(0),
@@ -195,6 +232,8 @@ function voiceMedia(call, onTalk) {
           power += x[i] * x[i];
           samples[i] = Math.max(-32768, Math.min(32767, x[i] * 32768))
         }
+        const rms = Math.sqrt(power / x.length)
+        onLevel(Math.min(1, rms * 12))
         if (mode === 'live') {
           call('audio', {
             id,
@@ -204,18 +243,21 @@ function voiceMedia(call, onTalk) {
         }
         parts.push(samples);
         count += samples.length
-        if (Math.sqrt(power / x.length) > .018) {
-          loud = true;
-          silent = 0
-        } else silent += samples.length
-        if (loud && silent > 15000 || count >= 16000 * 180 || !loud && count > 16000 * 14) {
-          const bytes = wav(parts, count);
+        const decision = gate(rms, samples.length)
+        if (decision === 'waiting' && parts.length > 12) count -= parts.shift().length
+        if (decision === 'done') {
+          const bytes = wav(parts, count)
           stop()
-          if (loud) call('audio', {
+          call('audio', {
             id,
             bytes
-          });
-          else call('audioError', id)
+          })
+        } else if (decision === 'silent' || decision === 'limit') {
+          stop()
+          call('audioError', {
+            id,
+            reason: decision
+          })
         }
       }
       mic.connect(processor);
@@ -226,10 +268,13 @@ function voiceMedia(call, onTalk) {
           call('audioError', id)
         }
       }
-    } catch {
+    } catch (error) {
       if (token === epoch) {
         stop();
-        call('audioError', id)
+        call('audioError', {
+          id,
+          reason: error.name
+        })
       }
     }
   }

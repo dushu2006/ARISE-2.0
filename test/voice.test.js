@@ -92,46 +92,146 @@ test('Quiet time mutes local output and streaming errors are announced in full',
 })
 
 test('Simultaneous Live requests for the same view share a capture and answer both tool IDs', async () => {
-  const {EventEmitter} = require('node:events')
-  const sent = [], jobs = []
+  const {
+    EventEmitter
+  } = require('node:events')
+  const sent = [],
+    jobs = []
   class Socket extends EventEmitter {
     static OPEN = 1
     readyState = 1
-    send(message) { sent.push(JSON.parse(message)) }
-    terminate() { this.readyState = 3 }
+    send(message) {
+      sent.push(JSON.parse(message))
+    }
+    terminate() {
+      this.readyState = 3
+    }
   }
   const context = vm.createContext({
-    module:{exports:{}}, Buffer, setTimeout, clearTimeout, AbortController,
-    __dirname:require('node:path').dirname(require.resolve('../app/voice')),
-    require: name => name === 'ws' ? {WebSocket:Socket} : name.startsWith('./') ?
+    module: {
+      exports: {}
+    },
+    Buffer,
+    setTimeout,
+    clearTimeout,
+    AbortController,
+    __dirname: require('node:path').dirname(require.resolve('../app/voice')),
+    require: name => name === 'ws' ? {
+        WebSocket: Socket
+      } : name.startsWith('./') ?
       require('../app/' + name.slice(2)) : require(name)
   })
-  vm.runInContext(fs.readFileSync(require.resolve('../app/voice'),'utf8'), context)
-  const {Voice} = context.module.exports
-  const s = {modelMode:'live', liveModel:'synthetic', localOnly:false}
-  const voice = new Voice({get:()=> 'fake', settings:()=>s}, () => {},
-    (q, source, session) => new Promise(resolve => jobs.push({q, source, session, resolve})))
+  vm.runInContext(fs.readFileSync(require.resolve('../app/voice'), 'utf8'), context)
+  const {
+    Voice
+  } = context.module.exports
+  const s = {
+    modelMode: 'live',
+    liveModel: 'synthetic',
+    localOnly: false
+  }
+  const voice = new Voice({
+      get: () => 'fake',
+      settings: () => s
+    }, () => {},
+    (q, source, session) => new Promise(resolve => jobs.push({
+      q,
+      source,
+      session,
+      resolve
+    })))
   try {
     voice.listen()
     const ws = voice.ws
     ws.emit('open')
-    ws.emit('message', JSON.stringify({setupComplete:{}}))
-    const send = (...ids) => ws.emit('message', JSON.stringify({toolCall:{functionCalls:ids.map(id => ({
-      id, name:'operate',args:{request:'screen what can you see on the screen'}
-    }))}}))
-    send('x','y','x')
+    ws.emit('message', JSON.stringify({
+      setupComplete: {}
+    }))
+    const send = (...ids) => ws.emit('message', JSON.stringify({
+      toolCall: {
+        functionCalls: ids.map(id => ({
+          id,
+          name: 'operate',
+          args: {
+            request: 'screen what can you see on the screen'
+          }
+        }))
+      }
+    }))
+    send('x', 'y', 'x')
     assert.equal(jobs.length, 1)
     jobs[0].resolve('One response')
     await new Promise(setImmediate)
-    assert.deepEqual(sent.filter(m=>m.toolResponse).map(m=>m.toolResponse.functionResponses[0].id), ['x','y'])
+    assert.deepEqual(sent.filter(m => m.toolResponse).map(m => m.toolResponse.functionResponses[0].id), [
+      'x', 'y'
+    ])
     send('z')
     assert.equal(jobs.length, 2)
     voice.reset()
     assert.equal(jobs[1].session.signal.aborted, true)
     jobs[1].resolve('Stale response')
     await new Promise(setImmediate)
-    assert.equal(sent.filter(m=>m.toolResponse).length,2)
+    assert.equal(sent.filter(m => m.toolResponse).length, 2)
   } finally {
     voice.reset()
   }
+})
+
+test('Quiet speech is detected while isolated clicks and brief pauses do not end a request', () => {
+  const scope = vm.createContext({})
+  vm.runInContext(fs.readFileSync(require.resolve('../app/media'), 'utf8'), scope)
+  const gate = scope.speechGate()
+  assert.equal(gate(.05, 1024), 'waiting')
+  for (let n = 0; n < 20; n++) assert.equal(gate(.001, 1024), 'waiting')
+  for (let n = 0; n < 6; n++) gate(.009, 1024)
+  assert.equal(gate(.001, 16000), 'speech')
+  assert.equal(gate(.009, 1024), 'speech')
+  assert.equal(gate(.001, 22400), 'done')
+  assert.equal(scope.speechGate()(0, 240000), 'silent')
+})
+test('Recognition test, uncertain audio and review mode never dispatch desktop actions', () => {
+  const {
+    Voice
+  } = require('../app/voice')
+  const events = [],
+    calls = [],
+    s = {}
+  const voice = new Voice({
+    settings: () => s
+  }, (k, v) => {
+    if (k === 'transcript') events.push(v)
+  }, q => calls.push(q))
+  voice.testing = true
+  voice.finish('open chrome', 'en-IN', .99)
+  voice.finish('open calc', 'en-US', .39)
+  voice.finish('open chrome', 'en-US', .96, 2)
+  s.reviewSpeech = true
+  voice.finish('open notepad', 'Whisper')
+  assert.equal(events.length, 4)
+  assert.equal(events[0].test, true)
+  assert.deepEqual(calls, [])
+  s.reviewSpeech = false
+  voice.finish('open chrome', 'en-IN', .91)
+  assert.deepEqual(calls, ['open chrome'])
+})
+test('ARISE Live has action instructions and narrowly scoped recovery', () => {
+  const {
+    liveSetup,
+    missedCommand
+  } = require('../app/voice')
+  const prompt = liveSetup({
+    liveModel: 'fixture',
+    mode: 'Formal',
+    name: 'Example'
+  }).setup.systemInstruction.parts[0].text
+  assert.match(prompt, /call operate immediately/)
+  assert.match(prompt, /Formal/)
+  assert.match(prompt, /Example/)
+  assert.equal(missedCommand('Open Notepad.', "I can't open apps."), 'open notepad')
+  for (const phrase of ['delete the file', 'do not open notepad', 'type hello', 'send a message',
+      'click Send', 'open chrome then press enter'
+    ]) {
+    assert.equal(missedCommand(phrase, "I can't do that."), undefined)
+  }
+  assert.equal(missedCommand('open chrome', 'Chrome opened.'), undefined)
 })

@@ -78,3 +78,11 @@ The Windows workflow uses a separate WPF window to test UI Automation, changes f
 ## Licensing
 
 New ARISE code is under [Apache-2.0](LICENSE). [NOTICE](NOTICE) includes OpenSky's copyright and MIT permission terms for the adapted sources. Third-party dependencies retain their own terms.
+
+## Voice troubleshooting in 2.0.2
+
+Open Settings → Speech input. Select a microphone and save. Use **Test recognition** and wait for “Listening now”. Speak a short phrase and pause. The test displays the transcript without running anything. Refresh microphones after first use if Windows initially hides device names. Wake detection uses the Windows default microphone. Pause after “ARISE” until listening begins.
+
+Windows recognition uses installed English speech packs. Check the test result for the actual language used. For Telugu or mixed speech, configure a running multilingual whisper.cpp server on loopback or select Gemini Live. The installer does not download a Whisper model. Windows and Whisper command capture use a short rolling lead-in and about 1.4 seconds of trailing quiet. Audio is processed in memory. Windows results below 60% confidence or with several segments open for review. Enable review for all standard voice commands if needed.
+
+Live asks Gemini to call ARISE tools and report verified outcomes. For a short list of exact English commands, including “open Notepad” and “read my screen”, ARISE also checks the transcript when Gemini gives a generic capability response without calling a tool. Recovery follows Live permissions and uses local speech for the result. Free-form typing, messages and clicks are excluded from this fallback.

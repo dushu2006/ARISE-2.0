@@ -27,6 +27,10 @@ jobs:
             [void][Management.Automation.Language.Parser]::ParseFile($_.FullName,[ref]$null,[ref]$problems)
             if($problems){throw ($problems | Out-String)}
           }
+      - name: Check Windows speech recognition with synthetic audio
+        shell: powershell
+        timeout-minutes: 2
+        run: ./checks/voice.ps1
       - run: npm run smoke
       - run: npm run dist
       - name: Exercise packaged Windows app

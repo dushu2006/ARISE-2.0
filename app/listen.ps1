@@ -15,21 +15,12 @@ try {
   $builder.Culture=$chosen.Culture
   $builder.Append($choices)
   $engine.LoadGrammar((New-Object System.Speech.Recognition.Grammar($builder)))
- }else{
-  $engine.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar))
-  $engine.EndSilenceTimeout=[TimeSpan]::FromMilliseconds(690)
-  $engine.EndSilenceTimeoutAmbiguous=[TimeSpan]::FromMilliseconds(1100)
+
  }
  $engine.SetInputToDefaultAudioDevice()
  [Console]::WriteLine('READY')
  while ($true){
    $r=$engine.Recognize([TimeSpan]::FromSeconds(12))
-   if($env:ARISE_LISTEN -eq 'wake'){
-    if($r -and $r.Confidence -ge 0.76){[Console]::WriteLine('AWAKE');break}
-   }else{
-    if($r -and $r.Confidence -ge 0.48){[Console]::WriteLine('TEXT '+$r.Text)}
-    else{[Console]::WriteLine('MISSED')}
-    break
-   }
+   if($r -and $r.Confidence -ge 0.76){[Console]::WriteLine('AWAKE');break}
  }
 }finally{$engine.Dispose()}

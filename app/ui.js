@@ -132,6 +132,7 @@ function reflect() {
     connecting: 'Connecting to Gemini…',
     whisper: 'Listening · local Whisper',
     command: 'Listening…',
+    transcribing: 'Transcribing…',
     starting: 'Opening microphone…'
   } [mic] || (speaking ? 'Speaking' : pending.size ? 'Working on ' + pending.size + ' task' + (pending.size >
     1 ? 's' : '') + '…' : ''))
@@ -231,6 +232,30 @@ function draw() {
         }
         return a.el
       }
+    const devices = f('microphone', 'Microphone for commands and Live', 'select',
+      [
+        ['', 'Windows default'], ...(s.microphone ? [
+          [s.microphone, 'Saved microphone']
+        ] : [])
+      ])
+    const meter = element('meter')
+    meter.id = 'inputLevel'
+    meter.style.width = '100%'
+    const feedback = p('Save your settings, then test a phrase. The test never runs a command.')
+    feedback.id = 'inputFeedback'
+    async function refreshInputs() {
+      const input = fields.microphone.input
+      const previous = input.value
+      const sources = (await navigator.mediaDevices.enumerateDevices()).filter(d =>
+        d.kind === 'audioinput' && d.deviceId && !['default', 'communications'].includes(d.deviceId))
+      input.replaceChildren(new Option('Windows default', ''))
+      sources.forEach((d, i) => input.append(new Option(d.label || 'Microphone ' + (i + 1), d.deviceId)))
+      if (previous && !sources.some(d => d.deviceId === previous)) input.append(new Option(
+        'Saved microphone · unavailable', previous))
+      input.value = previous
+    }
+    if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) refreshInputs().catch(
+  () => {})
     page.append(panel(h('Interaction'), box('grid', f('name', 'What should I call you?'), f('mode',
           'Speaking style', 'select', ['Professional', 'Friendly', 'Concise', 'Detailed', 'Formal']), f(
           'modelMode', 'Voice engine', 'select', [
@@ -242,10 +267,23 @@ function draw() {
         f('talk', 'Speak answers and acknowledge tasks', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
-          'Pause after the wake word. With Live enabled the next microphone session streams to Google. End voice disconnects it.'),
+          'Pause after the wake word. With Live enabled the next microphone session streams to Google. End voice disconnects it.'
+          ),
         f('locale', 'Windows speech language', 'select', ['en-US', 'en-IN', 'en-GB', 'en-AU']), f('whisper',
           'Optional local whisper.cpp URL for mixed Telugu / English, e.g. http://127.0.0.1:8080/inference'), f(
           'shortcut', 'Voice shortcut'), p('Ctrl + Alt + A opens ARISE. Ctrl + Alt + Esc stops all actions.')),
+      panel(h('Speech input'), devices, meter, feedback,
+        row(button('Test recognition', async () => {
+          if (fields.microphone.val !== s.microphone || fields.locale.val !== s.locale || fields.whisper
+            .val !== s.whisper)
+            return notice('Save settings before testing your changes.')
+          feedback.textContent = 'Opening microphone…'
+          await call('testInput')
+        }), button('Refresh microphones', refreshInputs), button('Stop test', () => call('stopInput'))),
+        f('reviewSpeech', 'Review standard voice commands before running', 'checkbox'),
+        p(
+          'The wake word uses the Windows default input. Test recognition uses Windows English or the configured local Whisper server.')
+        ),
       panel(h('Appearance'), box('grid', f('theme', 'Accent color', 'color'), f('size', 'Circle size', 'range',
         [44, 112, 2])), f('autoHide', 'Hide the floating circle when idle', 'checkbox'), f('reduceMotion',
         'Reduce animation', 'checkbox'), f('notify', 'Show task notifications', 'checkbox'), f('startup',
@@ -255,9 +293,9 @@ function draw() {
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
         f('vision', 'Allow on-demand screen analysis by a vision profile', 'checkbox'), p(
           'A full display image is sent to the selected vision model. Select a local profile for private work.'
-          ), f('liveVision', 'Allow Gemini Live screen requests without asking', 'checkbox'), p(
+        ), f('liveVision', 'Allow Gemini Live screen requests without asking', 'checkbox'), p(
           'Optional. During a Live conversation, Gemini can request the selected display without another prompt. The vision profile receives the image and Gemini receives its answer. Turning off screen analysis clears this permission.'
-          ), f('display', 'Screen to analyze', 'select', [
+        ), f('display', 'Screen to analyze', 'select', [
           ['active', 'Target display'],
           ['primary', 'Primary display'], ...(data.displays || [])
         ]), f('history', 'Keep local conversation and task history', 'checkbox'), f('learn',
@@ -276,7 +314,7 @@ function draw() {
   if (tab === 'models') {
     intro('AI connections',
       'Local commands work without keys. Choose the first eligible profile for reasoning and enable vision only on models that support images.'
-      )
+    )
     const list = panel(h('Model priority'))
     if (!s.profiles.length) list.append(p(
       'No models configured. Start with an existing local Ollama model, or add a provider.'))
@@ -310,7 +348,7 @@ function draw() {
       ])
     page.append(list, panel(h('Model profile'), provider.el, url.el, model.el, vision.el, keys.el, p(
         'Keys stay encrypted on this Windows account. A blank key field keeps existing keys only for the same endpoint. Check the connection with Test.'
-        ), button('Save profile', () => save('profile', {
+      ), button('Save profile', () => save('profile', {
         id: editing,
         provider: provider.val,
         url: url.val,
@@ -320,8 +358,8 @@ function draw() {
       }), 'primary')),
       panel(h('Gemini Live'), p(
         'Select Gemini Live under Settings to use native streaming speech. Online providers may charge for usage.'
-        ), liveKey.el, box('grid', liveModel.el, liveVoice.el), row(button('Save Live configuration',
-    async () => {
+      ), liveKey.el, box('grid', liveModel.el, liveVoice.el), row(button('Save Live configuration',
+        async () => {
           if (liveKey.val) await call('liveKey', liveKey.val);
           await save('save', {
             liveModel: liveModel.val,
@@ -332,7 +370,7 @@ function draw() {
   if (tab === 'apps') {
     intro('Installed applications',
       'Start menu and registered applications are discovered locally. Register a trusted portable executable under an alias.'
-      )
+    )
     const alias = field('Optional application alias'),
       search = field('Filter installed apps'),
       list = panel()
@@ -345,7 +383,7 @@ function draw() {
     filter()
     page.append(panel(h('File workspace'), p(data.root || 'Documents / ARISE'), p(
       'Commands can list files, read small text files and create new documents here. Choose a folder without private or confidential content.'
-      ), row(button('Choose folder', () => save('folder', 'choose')), button('Restore default', () => save(
+    ), row(button('Choose folder', () => save('folder', 'choose')), button('Restore default', () => save(
       'folder', 'default')), button('Open folder', () => call('workspace')))), panel(alias.el, row(button(
       'Register executable', () => save('register', alias.val), 'primary'), button('Rescan', () => save(
       'scan'))), ...s.manual.map(m => item(m.name, m.path, button('Remove', () => save('removeApp', m
@@ -382,7 +420,8 @@ function draw() {
         steps: steps.val.split('\n').map(s => s.trim()).filter(Boolean)
       }), 'primary'),
       p(
-        'Use {{input}} as a search topic or inside document text. Use {{result}} to insert the previous result. Say “run skill NAME with TOPIC”.'),
+        'Use {{input}} as a search topic or inside document text. Use {{result}} to insert the previous result. Say “run skill NAME with TOPIC”.'
+        ),
       arg.el, ...data.skills.map(x => item(x.name, x.data.join(' → '), button(x.approved ? 'Run' : 'Approve',
         () => x.approved ? submit('run skill ' + x.name + (x.data.some(c => c.includes('{{input}}')) &&
           arg.val ? ' with ' + arg.val : '')) : save('skill', {
@@ -393,8 +432,7 @@ function draw() {
         steps.input.value = x.data.join('\n')
       }), button('Remove', () => save('dropSkill', x.name), 'warn')))))
     const scope = field('Application', 'select', 'general', Object.keys(data.groups).map(x => [x, data.labels[
-        x] || x[0].toUpperCase() + x.slice(1)
-      ])),
+        x] || x[0].toUpperCase() + x.slice(1)])),
       phrase = field('Spoken command'),
       key = field('Keys, e.g. ctrl+shift+p'),
       list = box('')
@@ -425,7 +463,7 @@ function draw() {
       scope.val + ' ' + phrase.val) : notice('Select a shortcut to check first.')), button(
       'Documentation', () => call('openSource', data.docs[scope.val]))), p(
       'Defaults depend on app version, language and active panel. Changes apply immediately. Use “new Gemini chat” for direct navigation.'
-      ), list))
+    ), list))
   }
 }
 
@@ -508,6 +546,9 @@ async function initialize() {
   media = voiceMedia(call, b => {
     speaking = b;
     reflect()
+  }, level => {
+    const meter = $('inputLevel');
+    if (meter) meter.value = level
   })
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
@@ -554,7 +595,24 @@ async function initialize() {
         theme(v);
         reflect();
         break
+      case 'transcript': {
+        const detail = v.language + (Number.isFinite(v.confidence) ? ' · ' + Math.round(v.confidence *
+          100) + '% confidence' : '') + ' — ' + v.text
+        if (v.test) {
+          if ($('inputFeedback')) $('inputFeedback').textContent = detail
+          else notice(detail)
+        } else {
+          const input = $('input')
+          input.value = input.value ? input.value + ' ' + v.text : v.text
+          input.focus()
+          notice('Review the transcript before sending. ' + detail)
+        }
+        break
+      }
       case 'mic':
+        if ($('inputFeedback') && ['command', 'whisper', 'transcribing'].includes(v))
+          $('inputFeedback').textContent = v === 'transcribing' ? 'Transcribing…' :
+          'Listening now. Say a short phrase.'
         mic = v;
         reflect();
         break
@@ -587,10 +645,14 @@ async function initialize() {
         partial = '';
         if (!v.live && mic !== 'live') stream.update(v.id, v.text, true);
         break
+      case 'localAnswer':
+        media.say(v, s)
+        break
       case 'liveAnswer':
         partial = '';
         break
       case 'error':
+        if ($('inputFeedback')) $('inputFeedback').textContent = v
         notice(v);
         break
       case 'tab':

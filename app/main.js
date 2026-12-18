@@ -146,6 +146,11 @@ function bind() {
 
 function emit(event, data) {
   if (smoke) return
+  if (event === 'transcript') {
+    if (!data.test) showHome('chat')
+    send(home, event, data)
+    return
+  }
   if (event === 'spark') {
     const {
       x,
@@ -325,10 +330,10 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision'
+      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
-  for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper',
+  for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
       'shortcut'
     ])
     if (typeof values[k] === 'string') next[k] = values[k].trim().slice(0, 250)
@@ -405,10 +410,28 @@ async function ipc(event, key, value) {
       voice.talk(speaking);
       floating();
       return
+    case 'stopInput':
+      if (voice.testing) voice.idle()
+      return
+    case 'testInput':
+      send(home, 'audioInterrupt')
+      voice.listen('test')
+      return
+    case 'inputReady':
+      return voice.readyInput(value.id, value.mode)
     case 'audio':
       return voice.audio(value)
     case 'audioError':
-      if (value === voice.epoch) voice.fail('Microphone unavailable. Check Windows microphone settings.');
+      if ((value?.id ?? value) === voice.epoch) {
+        const reasons = {
+          silent: 'No clear speech in 15 seconds. Check the selected microphone and input volume.',
+          limit: 'Recording limit reached. Try a shorter request.',
+          NotAllowedError: 'Microphone permission denied. Check Windows microphone privacy settings.',
+          OverconstrainedError: 'Selected microphone disconnected. Select the default microphone in Settings.',
+          NotFoundError: 'No microphone found. Connect one and try again.'
+        }
+        voice.fail(reasons[value?.reason] || 'Microphone unavailable. Check Windows microphone settings.')
+      }
       return
     case 'silence':
       change({

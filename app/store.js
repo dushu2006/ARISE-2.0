@@ -16,6 +16,8 @@ const defaults = {
   voice: '',
   rate: 1,
   wake: false,
+  microphone: '',
+  reviewSpeech: false,
   startup: false,
   autoHide: true,
   volume: 0.9,
