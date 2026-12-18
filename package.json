@@ -1,6 +1,6 @@
 {
   "name": "arise-desktop",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "license": "Apache-2.0",
   "dependencies": {
     "koffi": "3.5.0",
@@ -21,6 +21,8 @@
   "main": "app/main.js",
   "scripts": {
     "start": "electron .",
+    "dev": "node app/whisper.js && electron .",
+    "check:whisper": "node checks/whisper.js",
     "test": "node --test",
     "dist": "electron-builder --win nsis --x64 --publish never",
     "smoke": "electron . --smoke"

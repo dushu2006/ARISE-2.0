@@ -3,7 +3,7 @@ const {
   contextBridge,
   ipcRenderer
 } = require('electron')
-const allowed = new Set(['get', 'newChat', 'command', 'stop', 'pause', 'listen', 'silence', 'save', 'profile',
+const allowed = new Set(['get', 'newChat', 'command', 'stop', 'pause', 'listen', 'silence', 'save', 'profile', 'discover','synthesize',
   'removeProfile', 'chooseProfile', 'testProfile', 'scan', 'register', 'removeApp', 'bindings', 'skill',
   'dropSkill', 'cancelTimer', 'forget', 'workspace', 'folder', 'hide', 'show', 'expand', 'move', 'speaking',
   'inputReady', 'testInput', 'stopInput', 'audio', 'audioError', 'openSource', 'trayIcon', 'liveKey', 'quit', 'smoke', 'clear', 'pin'

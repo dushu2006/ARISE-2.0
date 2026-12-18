@@ -369,6 +369,9 @@ function desktop(electron) {
       input.scroll(value);
       return 'Scroll input sent.'
     }
+    if(action==='type'&&step.settingsSearch){
+      return (await ps('settings-search',{handle:t.handle,pid:t.pid,text:value.replace(/[.]$/,'')},signal,6500)).result
+    }
     if (action === 'type') {
       for (const part of value.match(/.{1,16}/gsu) || []) {
         check(t, signal);

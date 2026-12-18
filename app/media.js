@@ -29,7 +29,7 @@ function sentenceStream(say) {
 }
 
 // 16 kHz mono frames. Require sustained energy and keep a short lead-in.
-function speechGate() {
+function speechGate(silence=22400) {
   let floor = .001,
     voiced = 0,
     quiet = 0,
@@ -48,7 +48,7 @@ function speechGate() {
       if (quiet > 1600) voiced = 0
     }
     if (!started && total >= 240000) return 'silent'
-    if (started && quiet >= 22400) return 'done'
+    if (started && quiet >= silence) return 'done'
     if (total >= 2880000) return 'limit'
     return started ? 'speech' : 'waiting'
   }
@@ -60,7 +60,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     queue = [],
     talking = false,
     voiceId = 0,
-    pcm = new Set()
+    providerContext, pcm = new Set()
   const state = b => {
     if (talking !== b) {
       talking = b;
@@ -73,6 +73,8 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     ++voiceId;
     queue = [];
     speechSynthesis.cancel()
+    providerContext?.close().catch(()=>{})
+    providerContext=null
     for (const n of pcm) n.stop()
     pcm.clear();
     next = 0;
@@ -90,7 +92,28 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     u.onend = u.onerror = () => {
       if (id === voiceId) play()
     };
-    speechSynthesis.speak(u)
+    if(!u.provider)return speechSynthesis.speak(u)
+    const render=async()=>{
+      const bytes=await call('synthesize',u.text)
+      if(id!==voiceId)return
+      const context=providerContext ||= new AudioContext()
+      await context.resume()
+      const buffer=await context.decodeAudioData(new Uint8Array(bytes).buffer)
+      if(id!==voiceId)return
+      const node=context.createBufferSource(),gain=context.createGain()
+      node.buffer=buffer
+      gain.gain.value=u.volume
+      node.connect(gain);gain.connect(context.destination)
+      node.onended=u.onend
+      node.start()
+    }
+    render().catch(()=>{
+      if(id===voiceId){
+        onLevel(0)
+        if(typeof notice==='function')notice('Provider speech failed. Using Windows speech.')
+        speechSynthesis.speak(u)
+      }
+    })
   }
 
   function say(text, s) {
@@ -100,6 +123,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     const start = !queue.length && !talking
     for (const chunk of chunks) {
       const u = new SpeechSynthesisUtterance(chunk)
+      u.provider=s.modelMode==='speech'
       u.rate = s.rate;
       u.lang = s.locale || 'en-US';
       u.volume = s.volume
@@ -184,7 +208,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
   }
   async function capture({
     mode,
-    microphone,
+    sampleRate=16000, microphone,
     id
   }) {
     stop();
@@ -209,7 +233,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
       }
       stream = acquired;
       ctx = new AudioContext({
-        sampleRate: 16000
+        sampleRate
       });
       await ctx.resume()
       if (token !== epoch) return
@@ -217,7 +241,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
       processor = ctx.createScriptProcessor(1024, 1, 1)
       const parts = [];
       let count = 0
-      const gate = speechGate()
+      const gate = speechGate(mode==='whisper'?14400:22400)
       if (mode !== 'live') await call('inputReady', {
         id,
         mode

@@ -144,6 +144,10 @@ function route(raw, scope = 'general', custom = {}) {
     op: 'theme',
     value: m[1]
   })
+  if ((m=/^(increase|raise|decrease|lower|reduce|turn up|turn down) (?:the )?(?:screen |display )?brightness(?: (by|to)?\s*(\d{1,3})(?:%| percent)?)?$/.exec(s))) {
+    const amount=Number(m[3]??10)
+    return direct('system',m[2]==='to'?{op:'brightness',value:amount}:{op:'brightness',delta:/^(increase|raise|turn up)$/.test(m[1])?amount:-amount})
+  }
   if ((m = /^(?:set )?brightness (?:to )?(\d{1,3})(?:%| percent)?$/.exec(s))) return direct('system', {
     op: 'brightness',
     value: +m[1]

@@ -39,7 +39,7 @@ const defaults = {
   quiet: 0,
   notify: true,
   history: true,
-  whisper: '',
+  realtimeProfile: '', realtimeModel: '', realtimeVoice: 'marin', speechEngine: 'auto', whisper: '',
   shortcut: 'Control+Alt+Space',
   modelMode: 'standard'
 }

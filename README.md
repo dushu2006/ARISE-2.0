@@ -2,7 +2,35 @@
 
 A voice and text desktop assistant for Windows 11 x64. A Windows-specific derivative of [OpenSky](https://github.com/saadkamal/opensky/tree/e94a0f1e2f2aa6c7d9f093c74700654db13e12df). This is a development build. Verify the native checks below before relying on it for messages or important work.
 
-## Start
+## Run from VS Code · 2.0.4
+
+Use Windows 11 x64, Git and [Node.js 24 x64](https://nodejs.org/). Quit ARISE from its tray menu before running another copy. Source and installed builds use the same Windows account settings under `%APPDATA%\ARISE2`. Disable launch at sign-in while testing.
+
+```powershell
+git clone https://github.com/dushu2006/ARISE-2.0.git
+cd ARISE-2.0
+code .
+npm.cmd ci
+npm.cmd run dev
+```
+
+For updates, quit ARISE and run these commands from the repository folder. Stop if Git reports a conflict.
+
+```powershell
+git pull --ff-only
+npm.cmd ci
+npm.cmd run dev
+```
+
+The first dev run downloads [whisper.cpp b5907](https://github.com/ggml-org/whisper.cpp/releases/tag/b5907) and [multilingual small](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-small.bin) with SHA-256 checks, roughly 500 MB total. The files stay in `%LOCALAPPDATA%\ARISE2\speech-b5907` across pulls. A local server starts automatically for standard commands on a random loopback port and closes on normal quit. Use `npm.cmd start` to skip downloads or `npm.cmd run check:whisper` to test synthetic speech on Windows. No API key is needed for Whisper.
+
+1. In Settings select **Local transcription + chat**, **Whisper when installed**, clear any old custom Whisper URL and save. Select a microphone and use **Test recognition**. Windows speech handles the optional wake word separately. Wait for listening before speaking each standard command. Test Telugu and English separately before relying on mixed speech.
+2. For online discovery, turn off Offline mode and save. Under **AI & models** choose a provider and paste a key. Custom expects the API root including any version path, for example `https://host.example/v1`. Paste credentials only after verifying the destination. The catalog fetches as you edit, merges keys and supports manual IDs. Edit a profile or use Refresh models to check again. Test checks chat completions only.
+3. Save a chat profile. If using a different speech service, save another profile marked **Voice-only**. Under **Compatible voice** select a saved connection, a voice model and a voice ID. Save and choose the matching engine in Settings. Gemini Live retains its separate key and model picker.
+4. **OpenAI-compatible Realtime** expects WebSocket `/realtime?model=…`, 24 kHz PCM, server turn detection and function calling. **Local transcription + provider speech** sends spoken reply text to `/audio/speech` for WAV synthesis, with Windows speech fallback. Both use the first saved key. NVIDIA or Custom endpoints must implement the selected protocol. Catalog membership alone does not establish support. Voice IDs are editable suggestions. A Realtime screen request requires its own consent.
+5. Try “Open Settings” followed by “type wallpaper”. ARISE waits for the Settings window and checks the search field before entering a short search. It stops if the target changes. Try “increase the brightness” or “decrease brightness by 5 percent” on a laptop with a supported WMI panel. Default changes are 10 percentage points. Direct Live adjustments up to 10 points and simple Settings searches skip review. Larger steps retain review.
+
+## Installer
 
 Sign in to GitHub and open the [Windows builds](https://github.com/dushu2006/ARISE-2.0/actions/workflows/windows.yml). Choose a successful run for the current revision, download **ARISE-Windows-x64** under Artifacts and extract the ZIP. Check the installer with PowerShell in the extracted directory, then open the installer. The checksum confirms file integrity. Only use a build from a repository and revision you trust.
 
@@ -12,14 +40,6 @@ Get-Content .\SHA256SUMS.txt
 ```
 
 For a local build install [Node.js 24 x64](https://nodejs.org/) and double-click **Build-Windows.cmd** in the extracted repository. It downloads locked dependencies, runs tests, starts a smoke session and builds an NSIS installer in `dist`. Installers built without a signing certificate are unsigned. Keep Windows protections enabled.
-
-For development in PowerShell run these commands from the project root.
-
-```powershell
-npm ci
-npm test
-npm start
-```
 
 ## First conversation
 
@@ -83,7 +103,7 @@ New ARISE code is under [Apache-2.0](LICENSE). [NOTICE](NOTICE) includes OpenSky
 
 Open Settings → Speech input. Select a microphone and save. Use **Test recognition** and wait for “Listening now”. Speak a short phrase and pause. The test displays the transcript without running anything. Refresh microphones after first use if Windows initially hides device names. Wake detection uses the Windows default microphone. Pause after “ARISE” until listening begins.
 
-Windows recognition uses installed English speech packs. Check the test result for the actual language used. For Telugu or mixed speech, configure a running multilingual whisper.cpp server on loopback or select Gemini Live. The installer does not download a Whisper model. Windows and Whisper command capture use a short rolling lead-in and about 1.4 seconds of trailing quiet. Audio is processed in memory. Windows results below 60% confidence or with several segments open for review. Enable review for all standard voice commands if needed.
+Windows recognition uses installed English speech packs. Check the test result for the actual language used. For an alternative to managed Whisper, configure a running multilingual whisper.cpp server on loopback or select Gemini Live. The installer does not download a Whisper model. Windows and Whisper command capture use a short rolling lead-in and about 1.4 seconds of trailing quiet. Audio is processed in memory. Windows results below 60% confidence or with several segments open for review. Enable review for all standard voice commands if needed.
 
 Live asks Gemini to call ARISE tools and report verified outcomes. For a short list of exact English commands, including “open Notepad” and “read my screen”, ARISE also checks the transcript when Gemini gives a generic capability response without calling a tool. Recovery follows Live permissions and uses local speech for the result. Free-form typing, messages and clicks are excluded from this fallback.
 

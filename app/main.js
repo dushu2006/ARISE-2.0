@@ -250,7 +250,7 @@ function snapshot() {
     docs: Object.fromEntries(Object.keys(groups).map(id => [id, require('./updates').docsFor(id)])),
     displays: screen.getAllDisplays().map((d, i) => [String(d.id), d.label || 'Display ' + (i + 1)]),
     config: store.public(),
-    jobs: store.tasks(),
+    recognition: require('./whisper').engine(prefs()), jobs: store.tasks(),
     messages: store.history(),
     skills: store.skills(),
     timers: store.timers(),
@@ -274,7 +274,7 @@ function ask(detail, signal, liveSession) {
     } = await dialog.showMessageBox({
       type: 'question',
       title: 'ARISE · Review action',
-      message: liveSession ? 'Allow Gemini Live to request screen analysis?' : 'Allow this action once?',
+      message: liveSession ? 'Allow this Live provider to request screen analysis?' : 'Allow this action once?',
       detail: detail.slice(0, 6000),
       buttons: liveSession ? ['Cancel', 'Allow once', 'Allow this session'] : ['Cancel', 'Allow once'],
       defaultId: 0,
@@ -317,6 +317,7 @@ function change(next, voiceChanged = false) {
   store.set('settings', next);
   sendBoth('config', store.public())
   if (voiceChanged) {
+    if(!smoke)require('./whisper').warm(next)
     sendBoth('silence');
     voice.idle()
   }
@@ -334,7 +335,7 @@ function settings(values) {
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
-      'shortcut'
+      'shortcut', 'realtimeProfile','realtimeModel','realtimeVoice','speechEngine'
     ])
     if (typeof values[k] === 'string') next[k] = values[k].trim().slice(0, 250)
   if (/^#[a-f\d]{6}$/i.test(values.theme)) next.theme = values.theme
@@ -347,6 +348,11 @@ function settings(values) {
   if (!next.vision) next.liveVision = false
   if (next.localOnly && next.modelMode === 'live') throw Error('Gemini Live requires online access.')
   if (next.modelMode === 'live' && !store.get('liveKey', '')) throw Error('Save your Gemini Live API key first.')
+  if(['realtime','speech'].includes(next.modelMode)){
+    const p=next.profiles.find(x=>x.id===next.realtimeProfile)
+    if(!p||!next.realtimeModel||!next.realtimeVoice) throw Error('Save a voice connection, model and voice under AI & models.')
+    if(next.localOnly&&!require('./ai').local(p.url))throw Error('Offline mode blocks this Realtime provider.')
+  }
   if (next.startup !== s.startup) app.setLoginItemSettings({
     openAtLogin: next.startup,
     args: ['--background']
@@ -441,6 +447,13 @@ async function ipc(event, key, value) {
       return
     case 'save':
       return settings(value)
+    case 'synthesize':return require('./models').speech(s,value)
+    case 'discover': {
+      const saved=s.profiles.find(x=>x.id===value.id)
+      const input=value.geminiLive?{provider:'Gemini',keys:value.keys?.trim()||store.get('liveKey','')}:
+        value.saved&&saved?{provider:saved.provider,url:saved.url}:value
+      return require('./models').discover(input,saved,s.localOnly)
+    }
     case 'liveKey':
       store.set('liveKey', String(value).trim());
       if (!value && s.modelMode === 'live') change({
@@ -455,6 +468,7 @@ async function ipc(event, key, value) {
       rt.abort()
       change({
         ...s,
+        ...(item.id===s.realtimeProfile&&item.url!==s.profiles.find(x=>x.id===item.id)?.url?{realtimeProfile:'',realtimeModel:'',modelMode:['realtime','speech'].includes(s.modelMode)?'standard':s.modelMode}:{}),
         profiles: [item, ...s.profiles.filter(x => x.id !== item.id)]
       }, true);
       return
@@ -467,6 +481,7 @@ async function ipc(event, key, value) {
       rt.abort();
       change({
         ...s,
+        ...(key==='removeProfile'&&value===s.realtimeProfile?{realtimeProfile:'',realtimeModel:'',modelMode:['realtime','speech'].includes(s.modelMode)?'standard':s.modelMode}:{}),
         profiles: key === 'removeProfile' ? others : [picked, ...others]
       }, true);
       return
@@ -726,6 +741,7 @@ function start() {
     research: browser(electron),
     external: url => shell.openExternal(url)
   })
+  if(!smoke)require('./whisper').warm(prefs())
   voice = new Voice(store, emit, (q, source, liveSession) => rt.run(q, source, null, liveSession))
   const def = session.defaultSession
   const allow = (wc, p, d) => wc === home?.webContents && p === 'media' && (!d?.mediaTypes || d.mediaTypes.every(
@@ -848,7 +864,7 @@ else {
     if (uiReady) showHome()
   })
   app.on('before-quit', () => {
-    quitting = true;
+    quitting = true;require('./whisper').stop()
     clearInterval(tick);
     clearInterval(frontTick);
     rt?.abort();

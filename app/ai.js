@@ -32,7 +32,7 @@ function profile(input, old) {
     model,
     url: base,
     keys,
-    vision: !!input.vision
+    voiceOnly: !!input.voiceOnly, vision: !!input.vision
   }
 }
 const cursor = new Map()
@@ -46,7 +46,7 @@ async function* chunks(body) {
   if (remainder.trim()) yield remainder.trim()
 }
 function eligibleProfiles(s, image) {
-  const eligible = s.profiles.filter(p => (!s.localOnly || local(p.url)) && (!image || p.vision))
+  const eligible = s.profiles.filter(p => !p.voiceOnly && (!s.localOnly || local(p.url)) && (!image || p.vision))
   return s.allowFallback ? eligible : eligible.slice(0, 1)
 }
 

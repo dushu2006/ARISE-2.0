@@ -28,6 +28,7 @@ const {
 const {
   groups
 } = require('./catalog')
+const isSettings=t=>/^SystemSettings\.exe$/i.test(t?.exe) || (/^ApplicationFrameHost\.exe$/i.test(t?.exe)&&t.title==='Settings')
 const interactive = new Set(['keys', 'type', 'click', 'scroll', 'point', 'window'])
 const repeatable = new Set(['window', 'keys', 'scroll', 'site', 'open', 'info', 'search', 'research', 'vision',
   'point', 'screenshot', 'list', 'read', 'settings'
@@ -171,7 +172,7 @@ class Runtime {
     const controller = new AbortController()
     // Only a direct screen tool call may inherit the current Live session's permission.
     const session = source === 'live' && first.action === 'vision' && liveSession?.signal ? liveSession : null
-    const signal = session ? AbortSignal.any([controller.signal, session.signal]) : controller.signal
+    const signal = source==='live'&&liveSession?.signal ? AbortSignal.any([controller.signal, liveSession.signal]) : controller.signal
     const j = {
       goal,
       liveSession: session,
@@ -197,6 +198,31 @@ class Runtime {
     })
     const start = performance.now()
     try {
+      // Serialize foreground mutations, including plans. Independent observers can keep running.
+      if(!['hello','info','control','quiet','answer','watch','research','timer','delay','vision'].includes(first.action)){
+        const previous=this.tail
+        const slot=Promise.withResolvers()
+        this.tail=slot.promise
+        j.release=()=>{
+          if(this.tail===slot.promise)this.tail=null
+          slot.resolve({focus:j.focus,failed:j.failed||signal.aborted||j.unsafe})
+        }
+        if(previous){
+          this.state(j,'running','Queued behind an earlier desktop request')
+          const prior=await previous
+          await this.gate(j)
+          if(!savedTarget&&interactive.has(first.action)){
+            if(prior.failed)throw Error('Previous task did not finish safely. Select the target and try again.')
+            if(prior.focus){
+              const current=this.win.target()
+              if(!current||current.handle!==prior.focus.handle||current.pid!==prior.focus.pid)throw Error('The target changed while waiting.')
+              j.target=current
+            }
+          }
+          j.focus=prior.focus
+          this.state(j,'running')
+        }
+      }
       const result = await this.resolve(j, goal)
       await this.gate(j)
       if (j.steps.length && j.steps.every(x => repeatable.has(x.action)) && !j.unsafe && !j.repeated &&
@@ -228,6 +254,7 @@ class Runtime {
       if (first.action !== 'control') this.say(result, source === 'live', j.id)
       return result
     } catch (e) {
+      j.failed=true
       const message = signal.aborted ? 'Stopped. Completed actions were not reversed.' : String(e.message ||
         'Operation failed.').slice(0, 500)
       this.state(j, j.sent ? 'unconfirmed' : signal.aborted ? 'cancelled' : j.steps.length ? 'partial' :
@@ -235,6 +262,7 @@ class Runtime {
       if (!signal.aborted) this.say(message, source === 'live', j.id)
       return message
     } finally {
+      j.release?.()
       this.jobs.delete(j.id);
       this.emit('end', {
         id: j.id
@@ -344,7 +372,7 @@ class Runtime {
         j.target = this.win.target()
         if (!j.target) throw Error('No verified window to continue with.')
       }
-      if (['search', 'site', 'chromeSearch', 'video', 'settings'].includes(step.action) && i < commands.length -
+      if (['search', 'site', 'chromeSearch', 'video'].includes(step.action) && i < commands.length -
         1) {
         await wait(750, null, {
           signal: j.signal
@@ -392,18 +420,22 @@ class Runtime {
         (mode === 'live' || (mode === 'repeat' && ['direct', 'live'].includes(j.origin)))) {
       step.selected = await this.win.resolveKnown(v, s.manual, signal)
     }
+    if (a==='type'&&isSettings(t)&&/^[a-zA-Z0-9 -]{1,64}[.]?$/.test(v)&&['direct','live'].includes(mode)&&!j.dynamic)step.settingsSearch=true
+    const simpleLive=mode==='live'&&j.directStep===step&&(
+       (a==='settings'&&v==='settings'&&s.quickLaunch)||
+       (a==='system'&&v.op==='brightness'&&Math.abs(v.delta)<=10)||step.settingsSearch)
     if (a === 'vision') {
       const recipients = screenRecipients(s)
       const explicit = j.directStep === step && !j.dynamic
       const live = explicit && mode === 'live' ? j.liveSession : null
-      const trusted = live && (s.liveVision || live.approved)
+      const trusted = live && ((!live.realtime&&s.liveVision) || live.approved)
       if (!(explicit && mode === 'direct') && !trusted) {
         const detail = 'A full screenshot of the selected display may be sent to ' + recipients +
-          '.\n\nRequest from ' + (live ? 'Gemini Live' : mode) + ' · ' + v +
-          (live ? '\n\nGemini receives the answer. Session permission ends when you end voice.' : '')
+          '.\n\nRequest from ' + (live ? live.realtime?live.provider+' Realtime':'Gemini Live' : mode) + ' · ' + v +
+          (live ? '\n\nThe Live provider receives the answer. Session permission ends when you end voice.' : '')
         await this.consent(j, detail, live)
       }
-    } else if (!(a === 'open' && step.selected) && needsApproval(step, mode)) {
+    } else if (!simpleLive&&!(a === 'open' && step.selected) && needsApproval(step, mode)) {
       const detail = a === 'message' ? 'Send in WhatsApp Desktop to ' + v.contact + '?\n\n' + v.text : a +
         ' · ' + (typeof v === 'string' ? v : JSON.stringify(v)) + '\n' + (interactive.has(a) ? 'Target: ' + (t
           ?.title || 'none') : '')
@@ -480,6 +512,7 @@ class Runtime {
           'Offline mode blocks web navigation. Launch a named browser instead.')
         const result = await this.win.launch(v, s.manual, signal, undefined, step.selected);
         if (result.includes('could not confirm')) j.unsafe = true
+        else j.focus=this.win.target()
         return result
       }
       case 'system':
@@ -501,7 +534,15 @@ class Runtime {
       }
       case 'settings':
         await this.external('ms-settings:' + settings[v]);
-        return 'Requested Windows settings.'
+        for(let i=0;i<60;i++){
+          await wait(85,null,{signal})
+          const next=this.win.target()
+          if(isSettings(next)){
+            j.focus=j.target=next
+            return 'Windows Settings is open.'
+          }
+        }
+        throw Error('Could not verify Windows Settings. Check the active window.')
       case 'site':
       case 'search': {
         if (s.localOnly) throw Error('Offline mode blocks web navigation. Change this in Privacy.')

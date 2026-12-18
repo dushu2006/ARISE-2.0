@@ -2,10 +2,21 @@ if ($q.op -eq 'brightness') {
  $monitors = @(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightnessMethods -Filter 'Active = TRUE')
  if($monitors.Count -ne 1){throw 'No unique supported laptop brightness controller.'}
  $n=[int]$q.value
+ if($null -ne $q.delta){
+   $delta=[int]$q.delta
+   if(!$delta -or [Math]::Abs($delta) -gt 100){throw 'Choose an adjustment from 1 to 100.'}
+   $before=@(Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -Filter 'Active = TRUE')
+   if($before.Count -ne 1 -or $before[0].InstanceName -ne $monitors[0].InstanceName){throw 'Could not identify the active laptop panel.'}
+   $n=[Math]::Max(1,[Math]::Min(100,([int]$before[0].CurrentBrightness+$delta)))
+ }
  if($n -lt 1 -or $n -gt 100){throw 'Choose a percentage from 1 to 100.'}
  $null=Invoke-CimMethod -InputObject $monitors[0] -MethodName WmiSetBrightness -Arguments @{Timeout=[uint32]1;Brightness=[byte]$n}
- Start-Sleep -Milliseconds 350
- $state=Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -Filter 'Active = TRUE'
+ for($i=0;$i -lt 5;$i++){
+   Start-Sleep -Milliseconds 80
+   $state=Get-CimInstance -Namespace root/WMI -ClassName WmiMonitorBrightness -Filter 'Active = TRUE'
+   if($state.CurrentBrightness -eq $n){break}
+ }
+ if($null -eq $state.CurrentBrightness){throw 'Could not verify the brightness.'}
  @{result="Reported brightness: $($state.CurrentBrightness)%."}|ConvertTo-Json -Compress
 } elseif ($q.op -eq 'theme') {
  $path='HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'

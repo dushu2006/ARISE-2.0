@@ -141,8 +141,8 @@ function reflect() {
     .replaceAll('+', ' + '))
   $('railInfo').replaceChildren(element('div', mic === 'wake' ? 'Wake word armed' : mic === 'off' ?
     'Voice on demand' : 'Voice active', 'dot'), element('div', s.modelMode === 'live' ? 'Gemini Live' :
-    'Windows speech output'))
-  $('model').textContent = s.profiles.find(x => !s.localOnly || /^http:\/\/(127\.0\.0\.1|localhost)/.test(x.url))
+    ['speech','realtime'].includes(s.modelMode)?'Voice · '+s.realtimeModel:'Local · '+(data.recognition||'Windows')))
+  $('model').textContent = s.profiles.filter(x=>!x.voiceOnly).find(x => !s.localOnly || /^http:\/\/(127\.0\.0\.1|localhost)/.test(x.url))
     ?.model || 'Local commands'
 }
 
@@ -259,7 +259,7 @@ function draw() {
     page.append(panel(h('Interaction'), box('grid', f('name', 'What should I call you?'), f('mode',
           'Speaking style', 'select', ['Professional', 'Friendly', 'Concise', 'Detailed', 'Formal']), f(
           'modelMode', 'Voice engine', 'select', [
-            ['standard', 'Windows / local transcription'],
+            ['standard', 'Local transcription + chat'], ['realtime','OpenAI-compatible Realtime'],['speech','Local transcription + provider speech'],
             ['live', 'Gemini Live · direct voice']
           ]), f('voice', 'Windows voice', 'select', [
           ['', 'Default English voice'], ...speechSynthesis.getVoices().map(v => v.name)
@@ -267,14 +267,14 @@ function draw() {
         f('talk', 'Speak answers and acknowledge tasks', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
-          'Pause after the wake word. With Live enabled the next microphone session streams to Google. End voice disconnects it.'
+          'Pause after the wake word. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
           ),
-        f('locale', 'Windows speech language', 'select', ['en-US', 'en-IN', 'en-GB', 'en-AU']), f('whisper',
+        f('locale', 'Windows speech language', 'select', ['en-US', 'en-IN', 'en-GB', 'en-AU']), f('speechEngine','Command recognition','select',[['auto','Whisper when installed'],['windows','Windows speech'],['custom','Custom Whisper URL']]), f('whisper',
           'Optional local whisper.cpp URL for mixed Telugu / English, e.g. http://127.0.0.1:8080/inference'), f(
           'shortcut', 'Voice shortcut'), p('Ctrl + Alt + A opens ARISE. Ctrl + Alt + Esc stops all actions.')),
-      panel(h('Speech input'), devices, meter, feedback,
+      panel(h('Speech input'),p('Saved command engine · '+(data.recognition||'Windows')+'. A saved Whisper URL takes priority in automatic mode.'), devices, meter, feedback,
         row(button('Test recognition', async () => {
-          if (fields.microphone.val !== s.microphone || fields.locale.val !== s.locale || fields.whisper
+          if (fields.speechEngine.val !== s.speechEngine || fields.microphone.val !== s.microphone || fields.locale.val !== s.locale || fields.whisper
             .val !== s.whisper)
             return notice('Save settings before testing your changes.')
           feedback.textContent = 'Opening microphone…'
@@ -291,7 +291,7 @@ function draw() {
       panel(h('Privacy and learning'), f('localOnly',
           'Offline mode · no online AI, research or website commands', 'checkbox'), p(
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
-        f('quickLaunch', 'Open recognized apps without asking in Gemini Live', 'checkbox'),
+        f('quickLaunch', 'Open recognized apps without asking in Live voice', 'checkbox'),
         p('Applies to direct launches and repeats of common apps at known installation paths. Other actions keep their own review settings.'),
         f('vision', 'Allow on-demand screen analysis by a vision profile', 'checkbox'), p(
           'A full display image is sent to the selected vision model. Select a local profile for private work.'
@@ -322,7 +322,7 @@ function draw() {
       'No models configured. Start with an existing local Ollama model, or add a provider.'))
     let editing
     for (const [i, m] of s.profiles.entries()) list.append(item(m.model, m.provider + ' · ' + m.count + ' keys' +
-      (m.vision ? ' · Vision' : '') + (i === 0 ? ' · First' : ''), button('Test', async () => notice(
+      (m.voiceOnly?' · Voice only':'') + (m.vision ? ' · Vision' : '') + (!m.voiceOnly && m===s.profiles.find(x=>!x.voiceOnly) ? ' · First' : ''), button('Test', async () => notice(
         await call('testProfile', m.id))), button('First', () => save('chooseProfile', m.id)), button('Edit',
         () => {
           editing = m.id;
@@ -331,16 +331,16 @@ function draw() {
           model.input.value = m.model;
           vision.input.checked = m.vision;
           keys.input.value = '';
-          model.input.focus()
+          only.input.checked=!!m.voiceOnly; lookup.refresh(); model.input.focus()
         }), button('Remove', () => save('removeProfile', m.id), 'warn')))
     const provider = field('Provider', 'select', 'Ollama', Object.keys(data.endpoints)),
       url = field('OpenAI-compatible API base', 'text', data.endpoints.Ollama),
       model = field('Model ID'),
-      vision = field('Vision capable', 'checkbox', false),
+      only = field('Voice-only connection · exclude from chat and vision','checkbox',false), vision = field('Vision capable', 'checkbox', false),
       keys = field('API keys, one per line', 'area')
     keys.input.style.webkitTextSecurity = 'disc'
     provider.input.onchange = () => {
-      url.input.value = data.endpoints[provider.val];
+      url.input.value = data.endpoints[provider.val]; model.input.value=''; lookup.schedule();
       keys.input.value = ''
     }
     const liveKey = field(s.hasLiveKey ? 'Replace saved Gemini Live key' : 'Gemini Live API key', 'password'),
@@ -348,19 +348,62 @@ function draw() {
       liveVoice = field('Native voice', 'select', s.liveVoice, ['Kore', 'Puck', 'Charon', 'Fenrir', 'Aoede',
         'Leda', 'Orus', 'Zephyr'
       ])
-    page.append(list, panel(h('Model profile'), provider.el, url.el, model.el, vision.el, keys.el, p(
+    function catalog(target,params){
+      const select=field('Available models','select','',[['','Choose a model or enter an ID']])
+      const status=p('')
+      let revision=0,timer
+      select.input.onchange=()=>{if(select.val)target.input.value=select.val}
+      const refresh=async()=>{
+        clearTimeout(timer)
+        const id=++revision
+        select.input.replaceChildren(new Option('Choose a model or enter an ID',''))
+        status.textContent='Fetching models…'
+        try{
+          const {models,failed}=await call('discover',params())
+          if(id!==revision)return
+          for(const m of models)select.input.append(new Option(m,m))
+          if(models.includes(target.val))select.input.value=target.val
+          status.textContent=models.length+' models'+(failed?' · Some keys or pages failed':'')
+        }catch(e){if(id===revision)status.textContent=String(e.message).split('Error: ').at(-1)}
+      }
+      const schedule=()=>{
+        revision++;clearTimeout(timer)
+        select.input.replaceChildren(new Option('Waiting for connection…',''))
+        timer=setTimeout(refresh,750)
+      }
+      return {refresh,schedule,el:box('',select.el,row(button('Refresh models',refresh),status),target.el)}
+    }
+    const lookup=catalog(model,()=>({id:editing,provider:provider.val,url:url.val,keys:keys.val}))
+    url.input.oninput=keys.input.oninput=lookup.schedule
+    const google=catalog(liveModel,()=>({geminiLive:true,keys:liveKey.val}))
+    liveKey.input.oninput=google.schedule
+    if(s.hasLiveKey&&!s.localOnly)google.refresh()
+    const connection=field('Voice connection','select',s.realtimeProfile,[['','Choose a saved profile'],...s.profiles.map(x=>[x.id,x.provider+' · '+x.model])])
+    const audioModel=field('Voice model ID','text',s.realtimeModel)
+    const speaker=field('Voice ID','text',s.realtimeVoice)
+    const names=element('datalist'); names.id='voices'
+    for(const name of 'marin cedar alloy ash ballad coral echo sage shimmer verse'.split(' '))names.append(new Option(name,name))
+    speaker.input.setAttribute('list',names.id)
+    const audio=catalog(audioModel,()=>({id:connection.val,saved:true}))
+    connection.input.onchange=()=>{
+      audioModel.input.value=s.profiles.find(x=>x.id===connection.val)?.model||''
+      audio.refresh()
+    }
+    if(s.realtimeProfile)audio.refresh()
+    page.append(list, panel(h('Model profile'), provider.el, url.el, keys.el,lookup.el,only.el,vision.el,p(
         'Keys stay encrypted on this Windows account. A blank key field keeps existing keys only for the same endpoint. Check the connection with Test.'
       ), button('Save profile', () => save('profile', {
         id: editing,
         provider: provider.val,
         url: url.val,
         model: model.val,
-        vision: vision.val,
+        voiceOnly:only.val,vision: vision.val,
         keys: keys.val
       }), 'primary')),
+      panel(h('Compatible voice · Realtime or speech'),p('Save an NVIDIA or Custom profile above. Choose a Realtime model with audio and function calls, or a speech model supporting /audio/speech with WAV output. The catalog includes text and speech-only models too. Enter a provider voice ID or use a suggested voice.'),connection.el,audio.el,speaker.el,names,button('Save voice configuration',()=>save('save',{realtimeProfile:connection.val,realtimeModel:audioModel.val,realtimeVoice:speaker.val}),'primary'),p('Under Settings → Voice engine, Realtime sends microphone audio. Provider speech sends answer text, including any screen answers, to this profile and falls back to Windows speech on failure. Both use the first key.')),
       panel(h('Gemini Live'), p(
         'Select Gemini Live under Settings to use native streaming speech. Online providers may charge for usage.'
-      ), liveKey.el, box('grid', liveModel.el, liveVoice.el), row(button('Save Live configuration',
+      ), liveKey.el, google.el,liveVoice.el, row(button('Save Live configuration',
         async () => {
           if (liveKey.val) await call('liveKey', liveKey.val);
           await save('save', {
@@ -629,7 +672,7 @@ async function initialize() {
           Formal: 'Certainly.',
           Detailed: 'I’ll check that now.',
           Professional: 'On it.'
-        })[s.mode] || 'On it.', s)
+        })[s.mode] || 'On it.', {...s,modelMode:'standard'})
         reflect();
         break
       case 'end':

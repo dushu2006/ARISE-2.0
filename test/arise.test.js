@@ -611,3 +611,40 @@ test('Quick launch does not cover aliases registered by users, fuzzy matches or 
   assert.equal(requests.length,7)
   assert.deepEqual(actions,[])
 })
+
+test('Live Settings waits for the verified window before a queued wallpaper search',async t=>{
+ const {rt,actions,requests}=mock(t)
+ const opened=Promise.withResolvers()
+ let current=rt.win.target()
+ rt.win.target=()=>current
+ rt.external=async url=>{
+   assert.equal(url,'ms-settings:')
+   await opened.promise
+   current={exe:'SystemSettings.exe',pid:100,handle:22,title:'Settings'}
+ }
+ const a=rt.run('open settings','live')
+ const b=rt.run('type wallpaper','live')
+ assert.equal(actions.length,0)
+ opened.resolve()
+ assert.match(await a,/Settings is open/)
+ assert.equal(await b,'sent')
+ assert.equal(actions[0].settingsSearch,true)
+ assert.equal(requests.length,0)
+})
+test('A failed Settings transition cannot redirect queued dictation',async t=>{
+ const {rt,actions}=mock(t)
+ rt.external=async()=>{throw Error('blocked')}
+ const a=rt.run('open settings')
+ const b=rt.run('type wallpaper')
+ assert.match(await a,/blocked/)
+ assert.match(await b,/Previous task/)
+ assert.deepEqual(actions,[])
+})
+test('Brightness resolves locally and typing into other apps still requires review',async t=>{
+ const {rt,requests}=mock(t)
+ assert.deepEqual(route('increase the brightness').value,{op:'brightness',delta:10})
+ assert.deepEqual(route('decrease brightness by 15%').value,{op:'brightness',delta:-15})
+ assert.deepEqual(route('raise screen brightness to 60 percent').value,{op:'brightness',value:60})
+ await rt.run('type wallpaper','live')
+ assert.equal(requests.length,1)
+})
