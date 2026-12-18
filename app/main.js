@@ -61,6 +61,7 @@ let home, orb, spark, tray, store, win, rt, voice, quitting = false,
   hidden = false,
   uiReady = false,
   lastAnswer = '',
+  lastPointer = null,
   tick, frontTick, hideTimer, dragPos, speaking = false
 const active = new Set()
 const prefs = () => store.settings()
@@ -154,18 +155,49 @@ function emit(event, data) {
   if (event === 'spark') {
     const {
       x,
-      y
+      y,
+      bounds,
+      action = 'click',
+      phase = 'click'
     } = data
+    const b = bounds || screen.getDisplayNearestPoint({
+      x,
+      y
+    }).bounds
+    const toX = Math.round(x - b.x)
+    const toY = Math.round(y - b.y)
+    const origin = lastPointer && lastPointer.bx === b.x && lastPointer.by === b.y
+      ? lastPointer
+      : {
+          x: dragPos ? Math.round(dragPos.x - b.x) : Math.round(b.width / 2),
+          y: dragPos ? Math.round(dragPos.y - b.y) : 48
+        }
+    lastPointer = {
+      x: toX,
+      y: toY,
+      bx: b.x,
+      by: b.y
+    }
     spark.setBounds({
-      x: x - 22,
-      y: y - 22,
-      width: 44,
-      height: 44
+      x: b.x,
+      y: b.y,
+      width: b.width,
+      height: b.height
     });
+    spark.setAlwaysOnTop(true, 'screen-saver')
     spark.showInactive()
-    send(spark, 'spark', prefs().theme);
+    send(spark, 'spark', {
+      fromX: origin.x,
+      fromY: origin.y,
+      toX,
+      toY,
+      action,
+      phase,
+      theme: prefs().theme
+    });
     clearTimeout(spark.timer);
-    spark.timer = setTimeout(() => spark.hide(), 360);
+    const ttl = phase === 'move' ? 1400 : phase === 'point' ? 2200 : 1050
+    spark.timer = setTimeout(() => spark.hide(), ttl);
     return
   }
   if (event === 'begin') {
@@ -219,6 +251,11 @@ function emit(event, data) {
         quiet: 0
       });
       sendBoth('config', store.public())
+    } else if (data === 'end voice') {
+      setImmediate(() => {
+        voice.idle()
+        sendBoth('stop')
+      })
     } else if (['stop speaking', 'be quiet', 'mute voice'].includes(data)) {
       if (data !== 'stop speaking') store.set('settings', {
         ...prefs(),
@@ -265,26 +302,37 @@ function snapshot() {
 }
 let approvals = Promise.resolve()
 
-function ask(detail, signal, liveSession) {
+function ask(detail, signal, session) {
   const operation = approvals.then(async () => {
     signal.throwIfAborted()
-    if (liveSession?.approved) return true
+    if (session?.approved) return true
+    const isVision = session && !session.allowAlways
+    const buttons = isVision
+      ? ['Cancel', 'Allow once', 'Allow this session']
+      : session
+        ? ['Cancel', 'Allow once', 'Allow this session', 'Always allow']
+        : ['Cancel', 'Allow once']
     const {
       response
     } = await dialog.showMessageBox({
       type: 'question',
       title: 'ARISE · Review action',
-      message: liveSession ? 'Allow this Live provider to request screen analysis?' : 'Allow this action once?',
+      message: isVision ? 'Allow this Live provider to request screen analysis?' : 'Allow this action?',
       detail: detail.slice(0, 6000),
-      buttons: liveSession ? ['Cancel', 'Allow once', 'Allow this session'] : ['Cancel', 'Allow once'],
+      buttons,
       defaultId: 0,
       cancelId: 0,
       noLink: true,
       signal
     })
     signal.throwIfAborted()
-    if (response === 2 && liveSession) {
-      liveSession.approved = true
+    if (response === 2 && session) {
+      session.approved = true
+      return true
+    }
+    if (response === 3 && session?.allowAlways) {
+      session.approved = true
+      session.allowAlways()
       return true
     }
     return response === 1
@@ -331,7 +379,7 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch'
+      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
@@ -363,8 +411,9 @@ function settings(values) {
     rt.last = null;
     rt.abort()
   }
-  if (next.quickLaunch !== s.quickLaunch || next.localOnly !== s.localOnly || next.vision !== s.vision || next.liveVision !== s.liveVision ||
+  if (next.quickLaunch !== s.quickLaunch || next.autoActions !== s.autoActions || next.localOnly !== s.localOnly || next.vision !== s.vision || next.liveVision !== s.liveVision ||
     next.display !== s.display || next.allowFallback !== s.allowFallback) {
+    if (!next.autoActions && rt?.actionSession) rt.actionSession.approved = false
     rt.abort()
   }
   change(next, true);
@@ -388,6 +437,7 @@ async function ipc(event, key, value) {
       if (rt.jobs.size) throw Error('Finish or stop current tasks first.');
       lastAnswer = '';
       rt.last = null;
+      if (rt.actionSession) rt.actionSession.approved = false;
       store.set('last', null);
       store.set('startChat', Date.now());
       emit('update');
@@ -429,6 +479,7 @@ async function ipc(event, key, value) {
       return voice.audio(value)
     case 'audioError':
       if ((value?.id ?? value) === voice.epoch) {
+        if (value?.reason === 'silent' && voice.onSilence(value?.id ?? value)) return
         const reasons = {
           silent: 'No clear speech in 15 seconds. Check the selected microphone and input volume.',
           limit: 'Recording limit reached. Try a shorter request.',
@@ -650,7 +701,7 @@ function make(role, options) {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: role !== 'workspace',
+      backgroundThrottling: !['workspace', 'spark'].includes(role),
       devTools: !app.isPackaged
     }
   })
@@ -737,6 +788,10 @@ function start() {
     root,
     ask,
     emit,
+    onAutoActions: () => change({
+      ...prefs(),
+      autoActions: true
+    }),
     pdf,
     research: browser(electron),
     external: url => shell.openExternal(url)

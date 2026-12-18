@@ -34,15 +34,36 @@ const aliases = {
   'క్రోమ్': 'google chrome'
 }
 
+function psError(err) {
+  let clean = String(err || '').replace(/^#<\s*CLIXML\s*/i, '')
+  const errors = [...clean.matchAll(/<S S="Error">([\s\S]*?)<\/S>/gi)].map(m => m[1])
+  if (errors.length) clean = errors.join('\n')
+  clean = clean
+    .replace(/_x000D__x000A_|_x000A_|_x000D_/g, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&')
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+  const line = clean.split(/\r?\n/).map(s => s.trim()).find(Boolean)
+  return (line || 'Windows automation timed out or was cancelled.').slice(0, 200)
+}
+
+const psBootstrap = Buffer.from(
+  "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n" +
+  "$ErrorActionPreference='Stop'\n" +
+  "$q=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))|ConvertFrom-Json\n" +
+  "$s=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))\n" +
+  ". ([ScriptBlock]::Create($s))\n",
+  'utf16le'
+).toString('base64')
+
 function ps(name, input = {}, signal, timeout = 18000) {
   signal?.throwIfAborted()
-  const source = fs.readFileSync(path.join(__dirname, name + '.ps1'), 'utf8')
-  const script =
-    "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)\n$ErrorActionPreference='Stop'\n$q=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::ReadLine()))|ConvertFrom-Json\n" +
-    source
+  const source = fs.readFileSync(path.join(__dirname, name + '.ps1'), 'utf8').replace(/^\uFEFF/, '')
   return new Promise((resolve, reject) => {
-    const child = spawn(exe(), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', Buffer.from(
-      script, 'utf16le').toString('base64')], {
+    const child = spawn(exe(), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', psBootstrap], {
       windowsHide: true,
       signal,
       timeout
@@ -56,10 +77,12 @@ function ps(name, input = {}, signal, timeout = 18000) {
     child.stderr.setEncoding('utf8').on('data', s => err += s)
     child.on('error', reject)
     child.stdin.on('error', () => {})
-    child.stdin.end(Buffer.from(JSON.stringify(input)).toString('base64') + '\n')
+    child.stdin.end(
+      Buffer.from(JSON.stringify(input)).toString('base64') + '\n' +
+      Buffer.from(source, 'utf8').toString('base64') + '\n'
+    )
     child.on('close', code => {
-      if (code !== 0) return reject(Error(err.split(/\r?\n/)[0].slice(0, 200) ||
-        'Windows automation timed out or was cancelled.'))
+      if (code !== 0) return reject(Error(psError(err)))
       try {
         resolve(JSON.parse(out.replace(/^\uFEFF/, '').trim()))
       } catch {
@@ -114,7 +137,10 @@ function desktop(electron) {
   const set = user.func('int SetWindowPos(uintptr_t,uintptr_t,int,int,int,int,uint32_t)')
   const active = user.func('int SetForegroundWindow(uintptr_t)'),
     isMin = user.func('int IsIconic(uintptr_t)'),
-    isMax = user.func('int IsZoomed(uintptr_t)')
+    isMax = user.func('int IsZoomed(uintptr_t)'),
+    topWin = user.func('uintptr_t GetTopWindow(uintptr_t)'),
+    nextWin = user.func('uintptr_t GetWindow(uintptr_t, uint32_t)'),
+    isVisible = user.func('int IsWindowVisible(uintptr_t)')
   const open = kernel.func('uintptr_t OpenProcess(uint32_t,int,uint32_t)'),
     close = kernel.func('int CloseHandle(uintptr_t)')
   const image = kernel.func('int QueryFullProcessImageNameW(uintptr_t,uint32_t,void *,_Inout_ uint32_t *)')
@@ -153,6 +179,20 @@ function desktop(electron) {
       exe,
       scope: context(exe, title)
     }
+  }
+  function findWindow(exeName) {
+    const wanted = String(exeName || '').toLowerCase()
+    if (!wanted) return null
+    for (let h = Number(topWin(0)), n = 0; h && n < 500; h = Number(nextWin(h, 2)), n++) {
+      if (!isVisible(h)) continue
+      const w = inspect(h)
+      if (w.pid && w.pid !== process.pid && w.title && w.exe.toLowerCase() === wanted) return w
+    }
+    return null
+  }
+  function focusWindow(h) {
+    if (isMin(h)) show(h, 9)
+    active(h)
   }
   let last
 
@@ -278,8 +318,10 @@ function desktop(electron) {
       if (!path.isAbsolute(item.path) || !item.path.toLowerCase().endsWith('.exe') || !fs.statSync(item.path)
         .isFile()) throw Error('The executable is missing. Refresh Apps.')
       if (url) {
-        if (!/^https:\/\/www\.google\.com\/search\?q=/.test(url) || path.basename(item.path).toLowerCase() !==
+        if (/[\r\n\0]/.test(url) || !/^https:\/\/[^/\s]+/i.test(url) || path.basename(item.path).toLowerCase() !==
           'chrome.exe') throw Error('No verified Chrome executable.')
+        const existing = findWindow('chrome.exe')
+        if (existing) focusWindow(existing.handle)
         await new Promise((ok, no) => {
           const child = spawn(item.path, [url], {
             shell: false,
@@ -292,7 +334,29 @@ function desktop(electron) {
             ok()
           })
         })
-        return 'Search requested in Google Chrome.'
+        for (let i = 0; i < 12; i++) {
+          await wait(90, null, {
+            signal
+          })
+          const w = target()
+          if (w && w.exe.toLowerCase() === 'chrome.exe') break
+        }
+        return /^https:\/\/www\.google\.com\/search\?q=/.test(url) ? 'Search requested in Google Chrome.' :
+          'Opened in Google Chrome.'
+      }
+      const exeName = path.basename(item.path).toLowerCase()
+      const browsers = ['chrome.exe', 'msedge.exe', 'brave.exe', 'firefox.exe', 'opera.exe', 'vivaldi.exe']
+      const existing = browsers.includes(exeName) ? findWindow(exeName) : null
+      if (existing) {
+        focusWindow(existing.handle)
+        for (let i = 0; i < 8; i++) {
+          await wait(60, null, {
+            signal
+          })
+          const w = target()
+          if (w && w.handle === existing.handle) return 'Active window matches ' + item.name + '.'
+        }
+        return 'Active window matches ' + item.name + '.'
       }
       const error = await shell.openPath(item.path)
       if (error) throw Error(error)
@@ -383,20 +447,63 @@ function desktop(electron) {
       return 'Text input sent to ' + t.exe + '.'
     }
     if (action === 'click' || action === 'point') {
-      const p = await ps('access', {
-        ...t,
-        op: 'find',
-        label: value
-      }, signal)
+      let p
+      try {
+        p = await ps('access', {
+          ...t,
+          op: 'find',
+          label: value
+        }, signal)
+      } catch (e) {
+        if (step.fallbackLocate) p = await step.fallbackLocate(e)
+        else throw e
+      }
       check(t, signal)
       const point = {
         x: Math.round(p.x),
         y: Math.round(p.y)
       }
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw Error('No unique visible control.')
-      if (action === 'click') input.click(point, 'left', 1)
-      else input.move(point)
-      spark(screen.screenToDipPoint(point))
+      const dip = screen.screenToDipPoint(point)
+      const displayBounds = screen.getDisplayNearestPoint(dip).bounds
+      spark({
+        x: dip.x,
+        y: dip.y,
+        bounds: displayBounds,
+        action,
+        phase: 'move'
+      })
+      await wait(260, null, {
+        signal
+      })
+      check(t, signal)
+      if (action === 'click') {
+        const previous = input.cursorPos?.()
+        input.click(point, 'left', 1)
+        spark({
+          x: dip.x,
+          y: dip.y,
+          bounds: displayBounds,
+          action,
+          phase: 'click'
+        })
+        await wait(16, null, {
+          signal
+        })
+        if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
+          try {
+            input.move(previous)
+          } catch {}
+        }
+      } else {
+        spark({
+          x: dip.x,
+          y: dip.y,
+          bounds: displayBounds,
+          action,
+          phase: 'point'
+        })
+      }
       return action === 'click' ? 'Click sent.' : 'Pointed to ' + value + '.'
     }
     throw Error('Unsupported desktop step.')
@@ -405,6 +512,9 @@ function desktop(electron) {
     userInput: () => input.typing() || input.pressing(),
     target,
     inspect,
+    bounds,
+    toScreenPoint: p => screen.dipToScreenPoint(p),
+    hasWindow: exeName => !!findWindow(exeName),
     scan,
     resolveKnown,
     launch,
@@ -420,5 +530,6 @@ module.exports = {
   matchApp,
   knownApp,
   ps,
+  psError,
   exe
 }

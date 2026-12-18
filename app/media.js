@@ -59,11 +59,13 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     next = 0,
     queue = [],
     talking = false,
+    quietUntil = 0,
     voiceId = 0,
     providerContext, pcm = new Set()
   const state = b => {
     if (talking !== b) {
       talking = b;
+      if (!b) quietUntil = Date.now() + 280
       onTalk(b);
       call('speaking', b)
     }
@@ -229,11 +231,16 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
         }
         const rms = Math.sqrt(power / x.length)
         onLevel(Math.min(1, rms * 12))
+        const muted = talking || Date.now() < quietUntil
         if (mode === 'live') {
           call('audio', {
             id,
-            bytes: new Uint8Array(samples.buffer)
+            bytes: muted ? new Uint8Array(samples.length * 2) : new Uint8Array(samples.buffer)
           });
+          return
+        }
+        if (muted) {
+          onLevel(0)
           return
         }
         parts.push(samples);

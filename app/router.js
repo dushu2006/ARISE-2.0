@@ -84,6 +84,13 @@ const duration = (n, unit) => Math.round(Number(n) * ({
   d: 86400000
 })[unit[0]])
 
+const normChord = v => {
+  let k = v.replace(/\s*(?:\+| plus )\s*/g, '+').replace(/\bcontrol\b/g, 'ctrl').replace(/\bwindows\b/g, 'meta').replace(/\badd\b/g, '=')
+  while (/\b(ctrl|primary|alt|shift|meta)\s+(?=[a-z0-9=])/.test(k))
+    k = k.replace(/\b(ctrl|primary|alt|shift|meta)\s+/g, '$1+')
+  return k
+}
+
 function route(raw, scope = 'general', custom = {}) {
   let original = raw.trim().replace(/^(?:hey\s+)?arise\b[,\s]*/i, '').replace(
     /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, '')
@@ -114,6 +121,8 @@ function route(raw, scope = 'general', custom = {}) {
   if (
     /^(stop speaking|be quiet|mute voice|unmute voice|resume speaking|show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
     .test(s)) return direct('control', s)
+  if (/^(?:end|stop|close|turn off|disconnect|exit|quit) (?:the )?(?:voice|listening|live(?: voice| session)?|mic(?:rophone)?)$/.test(s))
+    return direct('control', 'end voice')
   if (
     /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again|a little more|more|even more)$/
     .test(s)) return direct('repeat')
@@ -134,8 +143,8 @@ function route(raw, scope = 'general', custom = {}) {
     ms: duration(m[2], m[3]),
     note: m[1]
   })
-  if (/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s)) return direct(
-    'watch', original)
+  if (/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s) &&
+    !/^(?:watch|monitor) (?:my |the |this )?screen\b/.test(s)) return direct('watch', original)
   const key = binding(scope, s, custom)
   if (key === null) return direct('disabled', s)
   if (key === '@newchat') return direct('site', 'gemini')
@@ -182,10 +191,10 @@ function route(raw, scope = 'general', custom = {}) {
     return direct('screenshot')
   if (/^(?:(?:tell me )?what (?:can|do) you see on (?:my |the |this )?screen|(?:describe|show me) (?:what's|what is) on (?:my |the |this )?screen|describe (?:my |the |this )?screen)(?: right now| now)?$/.test(s))
     return direct('vision', s)
-  if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
+  if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
     return direct('vision', m[1] || 'Describe the visible window and any errors.')
-  if ((m = /^(?:click|press (?:the )?button|point (?:to|at)) (.+)$/.exec(s))) return direct(s.startsWith(
-    'point') ? 'point' : 'click', m[1])
+  if ((m = /^(?:click(?: on)?|press (?:the )?button|point (?:to|at)) (?:the )?(.+)$/.exec(s))) return direct(s.startsWith(
+    'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, ''))
   if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',
     m[1])
   if ((m =
@@ -204,6 +213,14 @@ function route(raw, scope = 'general', custom = {}) {
     engine: 'youtube',
     query: m[1]
   })
+  if ((m = /^(?:open|launch|go to) (.+?) in (?:the )?(?:existing |current )?(chrome|google chrome|browser)(?: window| tab)?$/.exec(s))) {
+    const siteName = m[1].replace(/^(?:the |my )/, '')
+    if (Object.hasOwn(sites, siteName)) return direct(m[2].includes('chrome') ? 'chromeSite' : 'site', siteName)
+  }
+  if ((m = /^(?:open|launch|go to) (.+?) in (?:a )?new tab$/.exec(s))) {
+    const siteName = m[1].replace(/^(?:the |my )/, '')
+    if (Object.hasOwn(sites, siteName)) return direct('site', siteName)
+  }
   if ((m = /^open installed app (.+)$/i.exec(original))) return direct('open', m[1])
   if ((m = /^(?:open|start|launch) (.+)$/.exec(s)) && !
     /\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(
@@ -225,9 +242,10 @@ function route(raw, scope = 'general', custom = {}) {
     /^(?:time|date|what time is it|what is the date|system status|battery status|list apps|refresh apps|list tasks|list skills|what do you remember|what did i (?:say|ask)|check shortcuts)$/
     .test(s)) return direct('info', s)
   if ((m = /^press (.+)$/.exec(s))) {
-    const key = m[1].replace(/\s*(?:\+| plus )\s*/g, '+').replace('control', 'ctrl').replace('windows', 'meta')
+    const key = normChord(m[1])
     if (validChord(key)) return direct('keys', key)
   }
+  if (s.includes('+') && validChord(normChord(s))) return direct('keys', normChord(s))
   const quick = shortcut(s, 'win32')
   if (quick?.action === 'scroll') return direct('scroll', Math.min(3000, Math.max(-3000, quick.dy)))
   if (quick?.action === 'press') return direct('keys', quick.text)

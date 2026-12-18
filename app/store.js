@@ -19,6 +19,7 @@ const defaults = {
   microphone: '',
   reviewSpeech: false,
   quickLaunch: true,
+  autoActions: false,
   startup: false,
   autoHide: true,
   volume: 0.9,

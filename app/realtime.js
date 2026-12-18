@@ -86,6 +86,7 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
     }
   }))
   const seen = new Set()
+  const pendingCalls = new Map()
   let busy = false,
     pending = 0,
     needsResponse = false,
@@ -156,8 +157,17 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
           request = JSON.parse(e.arguments).request
         } catch {}
         pending++
-        const operation = e.name === 'operate' && typeof request === 'string' && request.trim() ?
-          v.run(request, 'live', session) : Promise.resolve('Invalid Windows request.')
+        const valid = e.name === 'operate' && typeof request === 'string' && request.trim()
+        const key = valid ? request.trim().toLowerCase() : null
+        let operation = key && pendingCalls.get(key)
+        if (!operation) {
+          operation = valid ? v.run(request, 'live', session) : Promise.resolve('Invalid Windows request.')
+          if (key) {
+            pendingCalls.set(key, operation)
+            const clear = () => pendingCalls.delete(key)
+            Promise.resolve(operation).then(clear, clear)
+          }
+        }
         Promise.resolve(operation).then(result => {
           if (!current()) return
           send({

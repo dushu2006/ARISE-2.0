@@ -134,6 +134,7 @@ function reflect() {
     whisper: 'Listening · local Whisper',
     command: 'Listening…',
     transcribing: 'Transcribing…',
+    working: 'Working…',
     starting: 'Opening microphone…'
   } [mic] || (speaking ? 'Speaking' : pending.size ? 'Working on ' + pending.size + ' task' + (pending.size >
     1 ? 's' : '') + '…' : ''))
@@ -294,6 +295,8 @@ function draw() {
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
         f('quickLaunch', 'Open recognized apps without asking in Live voice', 'checkbox'),
         p('Applies to direct launches and repeats of common apps at known installation paths. Other actions keep their own review settings.'),
+        f('autoActions', 'Allow desktop actions without asking', 'checkbox'),
+        p('Run direct and Live typing, shortcuts, clicks, searches and websites automatically without a confirmation prompt. WhatsApp messages and screen sharing keep their own approval settings.'),
         f('vision', 'Allow on-demand screen analysis by a vision profile', 'checkbox'), p(
           'A full display image is sent to the selected vision model. Select a local profile for private work.'
         ), f('liveVision', 'Allow Gemini Live screen requests without asking', 'checkbox'), p(
@@ -535,12 +538,27 @@ function submit(t) {
 
 async function initialize() {
   if (role === 'spark') {
+    const pointer = $('pointer'),
+      flash = $('flash')
+    let hideTimer
     window.arise.events((k, v) => {
-      if (k === 'spark') {
-        document.documentElement.style.setProperty('--a', v);
-        $('flash').hidden = true;
-        void $('flash').offsetWidth;
-        $('flash').hidden = false
+      if (k !== 'spark') return
+      const payload = typeof v === 'string' ? { theme: v, fromX: 22, fromY: 22, toX: 22, toY: 22, phase: 'click' } : v
+      document.documentElement.style.setProperty('--a', payload.theme || '#30c6ff')
+      clearTimeout(hideTimer)
+      pointer.hidden = false
+      pointer.classList.remove('fade', 'clicking', 'pointing')
+      if (payload.phase === 'move') {
+        pointer.style.transition = 'none'
+        pointer.style.transform = `translate3d(${payload.fromX}px, ${payload.fromY}px, 0)`
+        void pointer.offsetWidth
+        pointer.style.transition = ''
+        pointer.style.transform = `translate3d(${payload.toX}px, ${payload.toY}px, 0)`
+      } else {
+        pointer.style.transform = `translate3d(${payload.toX}px, ${payload.toY}px, 0)`
+        void flash.offsetWidth
+        pointer.classList.add(payload.phase === 'point' ? 'pointing' : 'clicking')
+        hideTimer = setTimeout(() => pointer.classList.add('fade'), payload.phase === 'point' ? 1700 : 650)
       }
     })
     return

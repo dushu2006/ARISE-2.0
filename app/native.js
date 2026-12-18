@@ -49,6 +49,7 @@ for(const [name,code] of Object.entries({semicolon:186,quote:222,backtick:192,ba
 function windows() {
   const lib = ffi.load("user32.dll");
   const move = lib.func("int SetCursorPos(int, int)");
+  const getCursor = lib.func("int GetCursorPos(void *)");
   const mouse = lib.func(
     "void mouse_event(uint32_t, uint32_t, uint32_t, uint32_t, uintptr_t)",
   );
@@ -108,6 +109,10 @@ function windows() {
     move: (p) => {
       if (!move(p.x, p.y)) throw Error("Windows could not move the pointer.");
     },
+    cursorPos() {
+      const b = Buffer.alloc(8);
+      return getCursor(b) ? { x: b.readInt32LE(0), y: b.readInt32LE(4) } : null;
+    },
     // Keep the pointer on one spot for a moment. A click goes wherever it is
     // when the app gets to it, and a hand on the mouse would move that.
     pin({ x, y }) {
@@ -118,6 +123,7 @@ function windows() {
     unpin: () => clip(null),
     // The click also carries its own position.
     click(p, button, count) {
+      move(p.x, p.y);
       const flag = button === "right" ? 8 : 2;
       const area = [76, 77, 78, 79].map((index) => metric(index));
       const events = windowsClick(p, area, flag, count);

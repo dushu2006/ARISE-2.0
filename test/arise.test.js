@@ -648,3 +648,172 @@ test('Brightness resolves locally and typing into other apps still requires revi
  await rt.run('type wallpaper','live')
  assert.equal(requests.length,1)
 })
+
+test('autoActions skips confirmation for desktop actions while keeping message and timer review', async t => {
+  const { rt, store, actions, requests } = mock(t)
+  store.set('settings', { ...store.settings(), autoActions: true, localOnly: false })
+  rt.external = async url => actions.push(url)
+  assert.equal(await rt.run('type good morning'), 'sent')
+  assert.equal(await rt.run('press enter', 'live'), 'sent')
+  assert.equal(await rt.run('open google', 'live'), 'Sent the request to your default browser.')
+  assert.equal(requests.length, 0)
+  assert.match(await rt.run('WhatsApp Alex: hello', 'live'), /Declined/)
+  assert.match(await rt.run('type delayed', 'timer'), /Declined/)
+  assert.equal(requests.length, 2)
+})
+
+test('Action session permission avoids repeat prompts within a session without leaking to new Live sessions', async t => {
+  const { rt, actions, requests } = mock(t)
+  const first = liveSession()
+  rt.ask = async (detail, signal, session) => {
+    requests.push(detail)
+    if (session?.allowAlways && firstActive) {
+      session.approved = true
+      return true
+    }
+    return false
+  }
+  let firstActive = true
+  assert.equal(await rt.run('type hello', 'live', null, first), 'sent')
+  assert.equal(await rt.run('press enter', 'live', null, first), 'sent')
+  assert.equal(requests.length, 1)
+  firstActive = false
+  assert.match(await rt.run('type hello', 'live', null, liveSession()), /Declined/)
+  assert.equal(requests.length, 2)
+  assert.equal(actions.length, 2)
+})
+
+test('Typing followed by Enter works both queued and in sequences without false unsafe failure', async t => {
+  const { rt, store, actions } = mock(t)
+  store.set('settings', { ...store.settings(), autoActions: true })
+  const a = rt.run('type penetration', 'live')
+  const b = rt.run('press enter', 'live')
+  assert.equal(await a, 'sent')
+  assert.equal(await b, 'sent')
+  store.learn('search box', ['type hello', 'press enter'], true)
+  assert.equal(await rt.run('run skill search box'), 'sent\nsent')
+  assert.equal(actions.length, 4)
+})
+
+test('Existing Chrome window receives sites and quickLaunch allows direct sites in Live voice', async t => {
+  const { rt, store, requests } = mock(t)
+  store.set('settings', { ...store.settings(), localOnly: false })
+  const launched = []
+  rt.win.hasWindow = exe => exe === 'chrome.exe'
+  rt.win.launch = async (name, manual, signal, url) => {
+    launched.push({ name, url })
+    return 'Opened in Google Chrome.'
+  }
+  assert.equal(await rt.run('open google', 'live'), 'Opened in Google Chrome.')
+  assert.equal(await rt.run('open youtube in the existing chrome window', 'live'), 'Opened in Google Chrome.')
+  assert.deepEqual(launched, [
+    { name: 'chrome', url: 'https://www.google.com/' },
+    { name: 'chrome', url: 'https://www.youtube.com/' }
+  ])
+  assert.equal(requests.length, 0)
+})
+
+test('Voice end phrases and spaced or + shortcuts route cleanly', () => {
+  assert.deepEqual(route('end the voice'), { action: 'control', value: 'end voice' })
+  assert.deepEqual(route('stop listening'), { action: 'control', value: 'end voice' })
+  assert.deepEqual(route('press ctrl a'), { action: 'keys', value: 'ctrl+a' })
+  assert.deepEqual(route('ctrl+a'), { action: 'keys', value: 'ctrl+a' })
+  assert.deepEqual(route('press ctrl+add'), { action: 'keys', value: 'ctrl+=' })
+  assert.deepEqual(route('click on chat Nanna'), { action: 'click', value: 'nanna' })
+  assert.deepEqual(route('watch my screen'), { action: 'vision', value: 'Describe the visible window and any errors.' })
+  assert.deepEqual(route('watch this response'), { action: 'watch', value: 'watch this response' })
+  assert.deepEqual(route('open google in existing chrome window'), { action: 'chromeSite', value: 'google' })
+  const { setup } = liveSetup({ liveModel: 'gemini-4-live', liveVoice: 'Kore', mode: 'Professional' })
+  const instr = setup.systemInstruction.parts[0].text
+  assert.match(instr, /press ctrl\+a/i)
+  assert.match(instr, /end voice/i)
+})
+
+test('AI complete handles array content, non-SSE JSON, error payloads, and empty-stream fallback', async t => {
+  let mode = 'empty-stream'
+  const server = createServer((req, res) => {
+    let body = ''
+    req.on('data', c => body += c)
+    req.on('end', () => {
+      const parsed = JSON.parse(body)
+      if (mode === 'empty-stream') {
+        if (parsed.stream) {
+          if (mode === 'http-503') {
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Model is scaling up, retry in 10s' } }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+          res.end('data: {"choices":[{"delta":{}}]}\n\ndata: [DONE]\n\n')
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ choices: [{ message: { content: [{ type: 'text', text: 'Visible notepad' }] } }] }))
+        return
+      }
+      if (mode === 'plain-json') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(JSON.stringify({ choices: [{ message: { content: 'Plain JSON answer' } }] }))
+        return
+      }
+      if (mode === 'http-503') {
+        res.writeHead(503, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Model is scaling up, retry in 10s' } }))
+        return
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      res.end('data: {"error":{"message":"Vision unsupported for this model"}}\n\n')
+    })
+  }).listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => server.close())
+  const p = profile({
+    provider: 'Custom',
+    url: 'http://127.0.0.1:' + server.address().port + '/v1',
+    model: 'vision-test',
+    vision: true
+  })
+  const s = { profiles: [p], localOnly: true }
+  const msg = [{ role: 'user', content: 'Describe screen' }]
+  assert.equal(await complete(s, msg, new AbortController().signal, { image: 'ZmFrZQ==' }), 'Visible notepad')
+  mode = 'plain-json'
+  assert.equal(await complete(s, msg, new AbortController().signal), 'Plain JSON answer')
+  mode = 'sse-error'
+  await assert.rejects(complete(s, msg, new AbortController().signal), /Vision unsupported for this model/)
+  mode = 'http-503'
+  await assert.rejects(complete(s, msg, new AbortController().signal), /HTTP 503: Model is scaling up/)
+})
+
+test('PowerShell CLIXML stderr errors decode to readable messages', () => {
+  const { psError } = require('../app/windows')
+  const clixml = '#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">' +
+    '<S S="Error">No visible control with that label._x000D__x000A_At line:1 char:1</S></Objs>'
+  assert.equal(psError(clixml), 'No visible control with that label.')
+})
+
+test('Click vision fallback locates inside target window bounds and rejects outside points', async t => {
+  const { rt, store } = mock(t)
+  store.set('settings', {
+    ...store.settings(),
+    vision: true,
+    autoActions: true,
+    profiles: [profile({ provider: 'Ollama', model: 'vision-test', vision: true })]
+  })
+  rt.win.capture = async () => ({
+    bounds: { x: 0, y: 0, width: 1000, height: 1000 },
+    image: { toJPEG: () => Buffer.from('img') }
+  })
+  rt.win.bounds = () => ({ x: 100, y: 100, width: 500, height: 500 })
+  rt.win.toScreenPoint = p => ({ x: p.x * 2, y: p.y * 2 })
+  let reply = '{"found":true,"x":300,"y":400}'
+  rt.chat = async () => reply
+  let located
+  rt.win.dispatch = async (_t, step) => {
+    located = await step.fallbackLocate(Error('No visible control with that label.'))
+    return 'Click sent.'
+  }
+  assert.equal(await rt.run('click Mummy'), 'Click sent.')
+  assert.deepEqual(located, { x: 600, y: 800 })
+  reply = '{"found":true,"x":900,"y":900}'
+  assert.match(await rt.run('click Outside'), /No visible control/)
+})

@@ -64,17 +64,84 @@ if ($q.op -eq 'whatsapp'){
  @{seen=($out.Count -gt 0 -and !$value.Current.Value)}|ConvertTo-Json -Compress
  return
 }
-$root=$AE::FromHandle([IntPtr]([long]$q.handle))
-if (!$root -or $root.Current.ProcessId -ne $q.pid){throw 'Target window changed.'}
-$all=Snapshot $root
 if ($q.op -eq 'find'){
- $c=Match-One ($all|Where-Object {$_.Current.Name -eq $q.label -and !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and !$_.Current.IsPassword}) 'No unique visible control with that label.'
- $p=$c.GetClickablePoint()
+ $code=@'
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+'@
+ Add-Type -MemberDefinition $code -Name WinApi -Namespace AriseUia -ErrorAction SilentlyContinue
+ try { if (![AriseUia.WinApi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][AriseUia.WinApi]::SetProcessDPIAware() } } catch { try { [void][AriseUia.WinApi]::SetProcessDPIAware() } catch {} }
+ $root=$AE::FromHandle([IntPtr]([long]$q.handle))
+ if (!$root -or $root.Current.ProcessId -ne $q.pid){throw 'Target window changed.'}
+ $all=Snapshot $root
+ function Norm([string]$s){
+  if(!$s){return ''}
+  (($s -replace '&(?=[A-Za-z0-9])','') -replace "[\u2018\u2019]","'" -replace "[\u201C\u201D]",'"' -replace '\s+',' ').Trim()
+ }
+ function Is-Interactive($el){
+  $el.Current.ControlType.ProgrammaticName -match 'Button|MenuItem|ListItem|TabItem|Hyperlink|CheckBox|RadioButton|ComboBox|TreeItem|SplitButton|Edit'
+ }
+ function Is-Clickable($el){
+  $el.Current.ControlType.ProgrammaticName -match 'Button|MenuItem|ListItem|TabItem|Hyperlink|CheckBox|RadioButton|SplitButton'
+ }
+ function Get-Center($el){
+  try {
+    $pt=$el.GetClickablePoint()
+    if ($pt.X -ne 0 -or $pt.Y -ne 0){return $pt}
+  } catch {}
+  $r=$el.Current.BoundingRectangle
+  if ([double]::IsInfinity($r.X) -or [double]::IsInfinity($r.Y) -or $r.Width -lt 2 -or $r.Height -lt 2){return $null}
+  [System.Windows.Point]::new($r.X + ($r.Width / 2.0), $r.Y + ($r.Height / 2.0))
+ }
+ $target=Norm ([string]$q.label)
+ $visible=@($all|Where-Object {
+  !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and !$_.Current.IsPassword -and $_.Current.Name -and
+  $_.Current.BoundingRectangle.Width -ge 2 -and $_.Current.BoundingRectangle.Height -ge 2
+ })
+ $exactClick=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target -and (Is-Clickable $_)})
+ $exactInt=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target -and (Is-Interactive $_)})
+ $exactAny=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target})
+ $esc=[regex]::Escape($target)
+ $prefixClick=@($visible|Where-Object {(Is-Clickable $_) -and ((Norm $_.Current.Name) -match ('^' + $esc + '(?:\s|$|[·,:(\-])') -or (@($_.Current.Name -split "[\r\n]+"|ForEach-Object{Norm $_}) -contains $target))})
+ $prefixInt=@($visible|Where-Object {(Is-Interactive $_) -and ((Norm $_.Current.Name) -match ('^' + $esc + '(?:\s|$|[·,:(\-])') -or (@($_.Current.Name -split "[\r\n]+"|ForEach-Object{Norm $_}) -contains $target))})
+ $wordClick=@($visible|Where-Object {(Is-Clickable $_) -and (Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+ $wordInt=@($visible|Where-Object {(Is-Interactive $_) -and (Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+ $wordAny=@($visible|Where-Object {(Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+ $pool=@()
+ foreach($tier in @($exactClick,$exactInt,$exactAny,$prefixClick,$prefixInt,$wordClick,$wordInt,$wordAny)){
+  if($tier.Count -gt 0){$pool=$tier;break}
+ }
+ $dedup=New-Object 'System.Collections.Generic.List[object]'
+ foreach($item in $pool){
+  $pt=Get-Center $item
+  if(!$pt){continue}
+  $dup=$false
+  for($i=0;$i -lt $dedup.Count;$i++){
+   if([Math]::Abs($dedup[$i].pt.X - $pt.X) -le 12 -and [Math]::Abs($dedup[$i].pt.Y - $pt.Y) -le 12){
+    $dup=$true
+    if((Is-Interactive $item) -and !(Is-Interactive $dedup[$i].el)){$dedup[$i]=@{el=$item;pt=$pt}}
+    break
+   }
+  }
+  if(!$dup){$dedup.Add(@{el=$item;pt=$pt})}
+ }
+ if($dedup.Count -eq 0){throw 'No visible control with that label.'}
+ if($dedup.Count -gt 1){throw 'Multiple visible controls match that label. Be more specific.'}
+ $p=$dedup[0].pt
  $hit=$AE::FromPoint($p)
- if ($hit.Current.ProcessId -ne $q.pid){throw 'Another window covers the control.'}
+ if($hit -and $hit.Current.ProcessId -ne $q.pid){
+  $hitRoot=[AriseUia.WinApi]::GetAncestor([IntPtr]([long]$hit.Current.NativeWindowHandle),2)
+  $targetRoot=[AriseUia.WinApi]::GetAncestor([IntPtr]([long]$q.handle),2)
+  if($hitRoot -ne $targetRoot){throw 'Another window covers the control.'}
+ }
  @{x=$p.X;y=$p.Y}|ConvertTo-Json -Compress
  return
 }
+$root=$null
+try { $root=$AE::FromHandle([IntPtr]([long]$q.handle)) } catch {}
+if (!$root -or $root.Current.ProcessId -ne $q.pid){throw 'Target window is unavailable or changed. Select it again.'}
+$all=Snapshot $root
 $buttonCount=0
 $visibleButtons=0
 $busy=$false

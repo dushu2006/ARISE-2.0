@@ -50,6 +50,20 @@ function eligibleProfiles(s, image) {
   return s.allowFallback ? eligible : eligible.slice(0, 1)
 }
 
+function extractText(content) {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) return content.map(part => typeof part === 'string' ? part : (part?.text ?? part?.content ?? '')).join('')
+  return ''
+}
+
+function readPayload(data) {
+  if (data?.error) throw Error(data.error.message || (typeof data.error === 'string' ? data.error : JSON.stringify(data.error).slice(0, 140)))
+  const choice = data?.choices?.[0]
+  if (choice?.finish_reason === 'length') throw Error('The response was cut short.')
+  if (choice?.finish_reason === 'content_filter') throw Error('The response was filtered by the model.')
+  return extractText(choice?.message?.content ?? choice?.text ?? data?.output_text ?? '')
+}
+
 async function complete(s, messages, signal, {
   image,
   onText,
@@ -84,40 +98,84 @@ async function complete(s, messages, signal, {
             url: 'data:image/jpeg;base64,' + image
           }
         }]
-        const res = await fetch(p.url + '/chat/completions', {
-          method: 'POST',
-          headers,
-          redirect: 'error',
-          signal: AbortSignal.any([signal, AbortSignal.timeout(75000)]),
-          body: JSON.stringify({
-            model: p.model,
-            messages: input,
-            stream: true
+        const callApi = async stream => {
+          const res = await fetch(p.url + '/chat/completions', {
+            method: 'POST',
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.any([signal, AbortSignal.timeout(75000)]),
+            body: JSON.stringify({
+              model: p.model,
+              messages: input,
+              stream
+            })
           })
-        })
+          return res
+        }
+        const res = await callApi(true)
         if (!res.ok) {
-          await res.body?.cancel()
-          error = Error(p.provider + ' returned HTTP ' + res.status + '. Check key, quota and model access.')
-          if ([401, 403, 429].includes(res.status)) continue
+          let detail = ''
+          try {
+            const raw = (await res.text()).slice(0, 2000).trim()
+            if (raw) {
+              try {
+                const j = JSON.parse(raw)
+                detail = j?.error?.message || j?.detail || j?.message || raw
+              } catch {
+                detail = raw
+              }
+            }
+          } catch {}
+          detail = String(detail || '').replace(/\s+/g, ' ').trim().slice(0, 220)
+          error = Error(p.provider + ' returned HTTP ' + res.status +
+            (detail ? ': ' + detail : '. Check key, quota and model access.'))
+          if ([401, 403, 429, 500, 502, 503, 504].includes(res.status)) continue
           break
         }
+        let sawSse = false
         if (res.headers.get('content-type')?.includes('application/json')) {
-          text = (await res.json()).choices?.[0]?.message?.content || ''
+          text = readPayload(await res.json())
         } else {
+          const rawBody = []
           for await (const line of chunks(res.body)) {
-            if (!line.startsWith('data:')) continue
-            if (line.slice(5).trim() === '[DONE]') break
-            const part = JSON.parse(line.slice(5)).choices?.[0]
-            if (part?.finish_reason === 'length') throw Error('The response was cut short.')
-            const token = part?.delta?.content
-            if (typeof token === 'string') {
-              text += token;
-              onText?.(text)
+            if (line.startsWith('data:')) {
+              sawSse = true
+              const payload = line.slice(5).trim()
+              if (!payload) continue
+              if (payload === '[DONE]') break
+              const parsed = JSON.parse(payload)
+              if (parsed?.error) throw Error(parsed.error.message || (typeof parsed.error === 'string' ? parsed.error : JSON.stringify(parsed.error).slice(0, 140)))
+              const part = parsed?.choices?.[0]
+              if (part?.finish_reason === 'length') throw Error('The response was cut short.')
+              if (part?.finish_reason === 'content_filter') throw Error('The response was filtered by the model.')
+              const token = extractText(part?.delta?.content ?? part?.message?.content ?? part?.delta?.text ?? part?.text ?? parsed?.output_text)
+              if (token) {
+                text += token;
+                onText?.(text)
+              }
+              if (text.length > 100000) throw Error('Response exceeded the safety limit.')
+            } else if (!sawSse && line) {
+              rawBody.push(line)
             }
-            if (text.length > 100000) throw Error('Response exceeded the safety limit.')
+          }
+          if (!sawSse && rawBody.length) {
+            text = readPayload(JSON.parse(rawBody.join('\n')))
           }
         }
-        if (typeof text !== 'string' || !text.trim()) throw Error('No readable answer from the selected model.')
+        if (!text.trim() && sawSse) {
+          const fallback = await callApi(false)
+          if (!fallback.ok) {
+            await fallback.body?.cancel()
+            error = Error(p.provider + ' returned HTTP ' + fallback.status + '. Check key, quota and model access.')
+            if ([401, 403, 429].includes(fallback.status)) continue
+            break
+          }
+          const rawFallback = await fallback.text()
+          if (rawFallback.trim()) text = readPayload(JSON.parse(rawFallback))
+        }
+        if (typeof text !== 'string' || !text.trim()) throw Error(image ?
+          'No readable answer from the selected model. Check that the model supports images.' :
+          'No readable answer from the selected model.')
         cursor.set(p.id, (index + 1) % keys.length)
         return text.trim()
       } catch (e) {

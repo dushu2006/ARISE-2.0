@@ -235,3 +235,98 @@ test('ARISE Live has action instructions and narrowly scoped recovery', () => {
   }
   assert.equal(missedCommand('open chrome', 'Chrome opened.'), undefined)
 })
+
+test('Local voice stays active across commands, waits for speech to end, and recovers from silence', async () => {
+  const { Voice } = require('../app/voice')
+  const events = [], runs = []
+  const s = { modelMode: 'standard', speechEngine: 'custom', whisper: 'http://127.0.0.1:8080/inference', wake: false }
+  const voice = new Voice(
+    { settings: () => s },
+    (k, v) => events.push([k, v]),
+    async q => {
+      runs.push(q)
+      return 'done'
+    }
+  )
+  try {
+    voice.listen('command')
+    assert.equal(voice.activeSession, true)
+    assert.equal(events.filter(([k]) => k === 'capture').length, 1)
+
+    // Simulate speaking while command runs so capture waits until speech finishes
+    voice.talk(true)
+    voice.finish('open notepad', 'Whisper')
+    await new Promise(r => setTimeout(r, 480))
+    assert.deepEqual(runs, ['open notepad'])
+    assert.equal(events.filter(([k]) => k === 'capture').length, 1)
+
+    voice.talk(false)
+    await new Promise(r => setTimeout(r, 420))
+    assert.equal(events.filter(([k]) => k === 'capture').length, 2)
+
+    // Blank audio and 15s silence should re-arm without throwing an error
+    voice.finish('', 'Whisper')
+    await new Promise(r => setTimeout(r, 320))
+    assert.equal(events.filter(([k]) => k === 'capture').length, 3)
+    assert.equal(events.some(([k]) => k === 'error'), false)
+
+    assert.equal(voice.onSilence(voice.epoch), true)
+    await new Promise(r => setTimeout(r, 220))
+    assert.equal(events.filter(([k]) => k === 'capture').length, 4)
+
+    voice.idle()
+    assert.equal(voice.activeSession, false)
+    assert.equal(voice.mode, 'off')
+  } finally {
+    voice.reset()
+  }
+})
+
+test('Concurrent identical Live operate calls share one execution and answer both tool IDs', async () => {
+  const { EventEmitter } = require('node:events')
+  const sent = [], jobs = []
+  class Socket extends EventEmitter {
+    static OPEN = 1
+    readyState = 1
+    send(message) { sent.push(JSON.parse(message)) }
+    terminate() { this.readyState = 3 }
+  }
+  const context = vm.createContext({
+    module: { exports: {} },
+    Buffer, setTimeout, clearTimeout, AbortController,
+    __dirname: require('node:path').dirname(require.resolve('../app/voice')),
+    require: name => name === 'ws' ? { WebSocket: Socket } : name.startsWith('./') ?
+      require('../app/' + name.slice(2)) : require(name)
+  })
+  vm.runInContext(fs.readFileSync(require.resolve('../app/voice'), 'utf8'), context)
+  const { Voice } = context.module.exports
+  const s = { modelMode: 'live', liveModel: 'synthetic', localOnly: false }
+  const voice = new Voice(
+    { get: () => 'fake', settings: () => s },
+    () => {},
+    q => new Promise(resolve => jobs.push({ q, resolve }))
+  )
+  try {
+    voice.listen()
+    const ws = voice.ws
+    ws.emit('open')
+    ws.emit('message', JSON.stringify({ setupComplete: {} }))
+    ws.emit('message', JSON.stringify({
+      toolCall: {
+        functionCalls: [
+          { id: 'c1', name: 'operate', args: { request: 'open notepad' } },
+          { id: 'c2', name: 'operate', args: { request: 'open notepad' } }
+        ]
+      }
+    }))
+    assert.equal(jobs.length, 1)
+    jobs[0].resolve('Active window matches Notepad.')
+    await new Promise(setImmediate)
+    assert.deepEqual(
+      sent.filter(m => m.toolResponse).map(m => m.toolResponse.functionResponses[0].id),
+      ['c1', 'c2']
+    )
+  } finally {
+    voice.reset()
+  }
+})
