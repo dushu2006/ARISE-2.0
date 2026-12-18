@@ -4,7 +4,14 @@ A voice and text desktop assistant for Windows 11 x64. A Windows-specific deriva
 
 ## Start
 
-Use the Windows artifact from [Actions](https://github.com/dushu2006/ARISE-2.0/actions) if a successful build is available. For a local build install [Node.js 24 x64](https://nodejs.org/) and double-click **Build-Windows.cmd** in the extracted repository. It downloads locked dependencies, runs tests, starts a smoke session and builds an NSIS installer in `dist`. Installers built without a signing certificate are unsigned. Keep Windows protections enabled.
+Sign in to GitHub and open the [Windows builds](https://github.com/dushu2006/ARISE-2.0/actions/workflows/windows.yml). Choose a successful run for the current revision, download **ARISE-Windows-x64** under Artifacts and extract the ZIP. Check the installer with PowerShell in the extracted directory, then open the installer. The checksum confirms file integrity. Only use a build from a repository and revision you trust.
+
+```powershell
+(Get-FileHash -Algorithm SHA256 -Path .\*.exe).Hash
+Get-Content .\SHA256SUMS.txt
+```
+
+For a local build install [Node.js 24 x64](https://nodejs.org/) and double-click **Build-Windows.cmd** in the extracted repository. It downloads locked dependencies, runs tests, starts a smoke session and builds an NSIS installer in `dist`. Installers built without a signing certificate are unsigned. Keep Windows protections enabled.
 
 For development in PowerShell run these commands from the project root.
 
@@ -16,7 +23,7 @@ npm start
 
 ## First conversation
 
-- Open Settings, choose the voice, accent, speaking style and size. Save at the bottom. A local English Windows speech recognizer is needed for the wake word. Say “ARISE”, wait for the listening state and speak. The microphone shortcut defaults to Ctrl + Alt + Space.
+- Open Settings, choose the voice, accent, speaking style and size. Save at the bottom. A local English Windows speech recognizer is needed for the wake word. Say “ARISE”, wait for the listening state and speak. The microphone shortcut defaults to Ctrl + Alt + Space. Standard speech can start with the first complete sentence for direct questions and screen descriptions. Later sentences queue behind the one playing.
 - Ctrl + Alt + A toggles the workspace. Click the circle to open it, drag to move or right-click for the answer and controls. Ctrl + Alt + Escape cancels active work. Quit from the tray to close completely.
 - Try “open calculator”, “maximize”, “make it smaller”, “again”, “take a screenshot”, “system status”, “stay silent for 10 minutes” and “remind me in 2 minutes to check the build”.
 - For a portable program use **Windows apps → Register executable**. Only register programs you trust. Keyboard actions target your last non-ARISE window. Existing shortcuts are examples of common defaults. Verify your application, active panel and custom keymap under **Skills & shortcuts**.
@@ -24,7 +31,7 @@ npm start
 - Gemini Live uses its own Google API key and a compatible BidiGenerateContent model. Save the Live key in AI & models, turn off offline mode, choose Gemini Live in Settings and save. Start voice to stream the microphone until stopped or timed out. Live audio is sent to Google. Screen requests are separate and require the vision setting and an eligible chat profile. Provider availability, charges and delay depend on your account and network.
 - For multilingual input use a running multilingual whisper.cpp server on loopback, e.g. `http://127.0.0.1:8080/inference`. Leave that field empty for Windows dictation. Recognition accuracy depends on installed languages and the model. Wake recognition is local and does not identify the speaker.
 - Use “research Windows keyboard shortcuts” to try an isolated background browser. Search sites can block automated visitors. ARISE only summarizes readable pages and includes retrieved source links. Check important answers against their sources.
-- Try “save note meeting: Call the team”, “create document ideas: First draft”, “create spreadsheet budget: Item,Price” and “list files”. Outputs go to Documents/ARISE. Writes refuse existing filenames. A CSV body can contain multiple lines. Plain text, Word, PDF and single-sheet Excel output are supported.
+- Try “save note meeting: Call the team”, “create document ideas: First draft”, “create spreadsheet budget: Item,Price” and “list files”. Outputs default to Documents/ARISE. Select **Windows apps → Choose folder** to use another project folder. Only files directly in the chosen folder are in scope. Writes refuse existing filenames. A CSV body can contain multiple lines. Plain text, Word, PDF and single-sheet Excel output are supported.
 - Add commands in Skills, one per line. Run with “run skill NAME”. Use “run skill briefing with electric vehicles” for a workflow named “briefing” with the steps below. Changing the topic never inserts a new action. Existing documents are preserved.
 
   ```text
@@ -56,6 +63,8 @@ See [SECURITY.md](SECURITY.md) for local data, approvals and network boundaries.
 ## Validation
 
 Run `npm test` for mock, routing and storage tests, `npm run smoke` for an isolated Electron startup check and `npm run dist` for packaging. On Windows exercise first launch, microphone denial, wake + cancel, overlapping speech, Bluetooth disconnect, mixed-DPI screens, application activation, read-only editor watching, duplicate recipients, interrupted sends, sleep and resumption. Never use real external messages for unattended tests.
+
+The Windows workflow uses a separate WPF window to test UI Automation, changes from a busy to a ready state and a native resize. It builds the installer, starts the unpacked application, then tests a per-user installation on the disposable runner. A synthetic editor cannot validate the accessibility tree of a particular third-party app. A provider test verifies the selected chat endpoint separately from voice, screen or desktop actions.
 
 ## Licensing
 

@@ -8,4 +8,4 @@ Run as a standard Windows user. Do not share API keys, conversation databases or
 - Wake recognition listens on the default local microphone. Gemini Live transmits microphone audio when connected. Quiet mode suppresses speech and notifications, without disabling listening or stopping timers.
 - Keyboard actions, clicks, messages and computer-generated steps may require review. Review target, contact and content. The app never requires entering your Windows password or disabling UAC. Do not treat speaker identity as authentication.
 - A local task cancellation cannot recall a submitted external operation. Verify uncertain sends before retrying. If the input destination changes, stop and select the intended window again.
-- To delete local state, quit from the tray, then remove the ARISE2 folder under the Windows account's roaming AppData folder. Files created in Documents/ARISE remain separate. Back up important files first.
+- To delete local state, quit from the tray, then remove the ARISE2 folder under the Windows account's roaming AppData folder. Files created in Documents/ARISE or your selected workspace remain separate. Back up important files first.

@@ -1,71 +1,247 @@
 'use strict'
-const {shortcut}=require('./shortcuts')
-const {binding,validChord}=require('./catalog')
-const sites={youtube:'https://www.youtube.com/',google:'https://www.google.com/',chatgpt:'https://chatgpt.com/',gemini:'https://gemini.google.com/app',gmail:'https://mail.google.com/',maps:'https://maps.google.com/',github:'https://github.com/',codechef:'https://www.codechef.com/',deepseek:'https://chat.deepseek.com/',grok:'https://grok.com/',claude:'https://claude.ai/',reddit:'https://www.reddit.com/',linkedin:'https://www.linkedin.com/',netflix:'https://www.netflix.com/',drive:'https://drive.google.com/',outlook:'https://outlook.live.com/',calendar:'https://calendar.google.com/',wikipedia:'https://www.wikipedia.org/',stackoverflow:'https://stackoverflow.com/',canva:'https://www.canva.com/'}
-const settings={settings:'',bluetooth:'bluetooth',display:'display',sound:'sound',wifi:'network-wifi',network:'network',battery:'batterysaver',notifications:'notifications',apps:'appsfeatures',camera:'privacy-webcam',microphone:'privacy-microphone',privacy:'privacy',wallpaper:'personalization-background',colors:'colors',themes:'themes',update:'windowsupdate',mouse:'mousetouchpad',keyboard:'easeofaccess-keyboard',storage:'storagesense',accounts:'yourinfo',startup:'startupapps',language:'regionlanguage',date:'dateandtime',printers:'printers',accessibility:'easeofaccess',focus:'quiethours',about:'about',taskbar:'taskbar',activation:'activation',power:'powersleep'}
-const phrases={'కిందికి స్క్రోల్ చేయి':'scroll down','పైకి స్క్రోల్ చేయి':'scroll up','కాలిక్యులేటర్ తెరువు':'open calculator','బ్రౌజర్ తెరువు':'open browser','మళ్ళీ చేయి':'again','malli chey':'again','inka tagginchu':'smaller','inka penchu':'larger','chupinchu':'show answer','ఆపు':'stop'}
-const normalize=s=>s.trim().toLowerCase().replace(/\s+/g,' ').replace(/[.!?]+$/,'')
-const direct=(action,value)=>({action,value})
-const duration=(n,unit)=>Math.round(Number(n)*({s:1000,m:60000,h:3600000,d:86400000})[unit[0]])
-function route(raw,scope='general',custom={}){
-  let original=raw.trim().replace(/^(?:hey\s+)?arise\b[,\s]*/i,'').replace(/^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?/i,'')
-  let s=normalize(original),m
-  s=Object.hasOwn(phrases,s)?phrases[s]:s
-  s=s.replace(/^(.*?)(one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty) (seconds?|minutes?|hours?)\b/,(_,start,n,unit)=>start+({one:1,two:2,three:3,four:4,five:5,six:6,seven:7,eight:8,nine:9,ten:10,fifteen:15,twenty:20,thirty:30,sixty:60})[n]+' '+unit)
-  
-  if(!s)return direct('hello')
-  if(/^(?:stop|cancel|stop everything|cancel everything)$/.test(s))return direct('stop')
-  if(/^(stop speaking|be quiet|mute voice|unmute voice|resume speaking|show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/.test(s))return direct('control',s)
-  if(/^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again|a little more|more|even more)$/.test(s))return direct('repeat')
-  if((m=/^(?:stay |be |keep |go )?(?:silent|quiet|mute|silence)(?: for)? (\d+(?:\.\d+)?) (seconds?|minutes?|hours?|days?)$/.exec(s)))return direct('quiet',duration(m[1],m[2]))
-  if((m=/^(?:remind me|tell me|notify me|check back|set (?:a )?timer)(?: in| after| for)? (\d+(?:\.\d+)?) (seconds?|minutes?|hours?|days?)(?: (?:to )?(.+))?$/.exec(s)))return direct('timer',{ms:duration(m[1],m[2]),note:m[3]||'Your timer has finished.'})
-  if((m=/^(?:in|after) (\d+) (seconds?|minutes?|hours?) (.+)$/.exec(s)))return direct('delay',{ms:duration(m[1],m[2]),command:original.replace(/^(?:in|after)\s+\S+\s+(?:seconds?|minutes?|hours?)\s+/i,'')})
-  if((m=/^remind me to (.+) in (\d+) (seconds?|minutes?|hours?)$/.exec(s)))return direct('timer',{ms:duration(m[2],m[3]),note:m[1]})
-  if(/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s))return direct('watch',original)
-  const key=binding(scope,s,custom)
-  if(key===null)return direct('disabled',s)
-  if(key==='@newchat')return direct('site','gemini')
-  if(key)return direct('keys',key)
-  if((m=/^(?:turn on |enable |switch to |use )?(dark|light) mode$/.exec(s)))return direct('system',{op:'theme',value:m[1]})
-  if((m=/^(?:set )?brightness (?:to )?(\d{1,3})(?:%| percent)?$/.exec(s)))return direct('system',{op:'brightness',value:+m[1]})
-  if((m=/^(?:check )?(storage|network)(?: status)?$/.exec(s)))return direct('system',{op:m[1]})
-  if((m=/^(?:fix|update|check|repair) (?:the )?shortcut (?:for )?(.+)$/.exec(s)))return direct('fix',m[1])
-  if((m=/^(?:play|put on) (.+?) on youtube$/.exec(s)))return direct('video',m[1])
-  if((m=/^open (?:google )?chrome and (?:search for |search google for )(.+)$/.exec(s)))return direct('chromeSearch',m[1])
-  if(s==='list files')return direct('list')
-  if((m=/^read file (.+)$/i.exec(original)))return direct('read',m[1])
-  if((m=/^(?:create|save|write) (?:a )?(note|document|pdf|spreadsheet) ([^:]+):\s*([\s\S]+)$/i.exec(original)))return direct(m[1].toLowerCase(),{name:m[2].trim(),text:m[3]})
-  if((m=/^(?:type|dictate) ([\s\S]+)$/i.exec(original)))return direct('type',m[1])
-  if((m=/^(?:send (?:a )?(?:whatsapp )?message (?:on whatsapp )?to |whatsapp |message )(.+?)(?: saying | that says |[:,] )([\s\S]+)$/i.exec(original)))return direct('message',{contact:m[1],text:m[2]})
-  if((m=/^(?:remember (?:that )?|save memory )(.+)$/i.exec(original)))return direct('remember',m[1])
-  if((m=/^(?:run (?:workflow|skill) |use skill )(.+)$/i.exec(original)))return direct('skill',m[1])
-  if((m=/^(?:research|look up|check the web for|search the web for|find online) (.+)$/i.exec(original)))return direct('research',m[1])
-  if((m=/^(?:what(?:'s| is) on (?:my |the )?screen|read (?:my |the )?screen|look at (?:my |the )?screen|analy[sz]e (?:my |the )?screen|screen)[,: ]*(.*)$/.exec(s)))return direct('vision',m[1]||'Describe the visible window and any errors.')
-  if(/^(take (?:a )?(?:ss|screenshot)|screenshot|capture screen)$/.test(s))return direct('screenshot')
-  if((m=/^(?:click|press (?:the )?button|point (?:to|at)) (.+)$/.exec(s)))return direct(s.startsWith('point')?'point':'click',m[1])
-  if((m=/^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s)))return direct('site',m[1])
-  if((m=/^(?:open (?:chrome|browser|youtube) and )?(?:search|find) (?:on )?(youtube|google|github|maps|wikipedia)(?: for)? (.+)$/.exec(s)))return direct('search',{engine:m[1],query:m[2]})
-  if((m=/^(?:open (?:chrome|browser) and )?search (?:for )?(.+?)(?: on (google|youtube|maps|github|wikipedia))?$/.exec(s)))return direct('search',{engine:m[2]||'google',query:m[1]})
-  if((m=/^(?:chrome open chesi )?youtube lo (.+) search chey(?:i)?$/.exec(s)))return direct('search',{engine:'youtube',query:m[1]})
-  if((m=/^(?:open|start|launch) (.+)$/.exec(s))&&!/\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(m[1])){
-    const name=m[1].replace(/^(?:the |my )/,'').replace(/ app$/,'')
-    if(Object.hasOwn(sites,name))return direct('site',name)
-    if(name==='settings'||(name.endsWith(' settings')&&Object.hasOwn(settings,name.slice(0,-9))))return direct('settings',name==='settings'?name:name.slice(0,-9))
-    return direct('open',name)
-  }
-  if((m=/^(.+?) (?:open chey(?:i)?|తెరువు)$/.exec(s)))return direct('open',m[1])
-  if((m=/^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/.exec(s)))return direct('window',{op:m[1].replace('ise','ize').replace('centre','center'),percent:Number(m[2]||12)})
-  if(/^(?:time|date|what time is it|what is the date|system status|battery status|list apps|refresh apps|list tasks|list skills|what do you remember|what did i (?:say|ask)|check shortcuts)$/.test(s))return direct('info',s)
-  if((m=/^press (.+)$/.exec(s))){
-    const key=m[1].replace(/\s*(?:\+| plus )\s*/g,'+').replace('control','ctrl').replace('windows','meta')
-    if(validChord(key))return direct('keys',key)
-  }
-  const quick=shortcut(s,'win32')
-  if(quick?.action==='scroll')return direct('scroll',Math.min(3000,Math.max(-3000,quick.dy)))
-  if(quick?.action==='press')return direct('keys',quick.text)
-  if(/^(?:how (?:do|can|to)|why|explain|what|where|who|when|do not|don't|never)\b/.test(s))return direct('answer',original)
-  return direct('model',original)
+const {
+  shortcut
+} = require('./shortcuts')
+const {
+  binding,
+  validChord
+} = require('./catalog')
+const sites = {
+  youtube: 'https://www.youtube.com/',
+  google: 'https://www.google.com/',
+  chatgpt: 'https://chatgpt.com/',
+  gemini: 'https://gemini.google.com/app',
+  gmail: 'https://mail.google.com/',
+  maps: 'https://maps.google.com/',
+  github: 'https://github.com/',
+  codechef: 'https://www.codechef.com/',
+  deepseek: 'https://chat.deepseek.com/',
+  grok: 'https://grok.com/',
+  claude: 'https://claude.ai/',
+  reddit: 'https://www.reddit.com/',
+  linkedin: 'https://www.linkedin.com/',
+  netflix: 'https://www.netflix.com/',
+  drive: 'https://drive.google.com/',
+  outlook: 'https://outlook.live.com/',
+  calendar: 'https://calendar.google.com/',
+  wikipedia: 'https://www.wikipedia.org/',
+  stackoverflow: 'https://stackoverflow.com/',
+  canva: 'https://www.canva.com/'
 }
-const searchUrl=({engine,query})=>({google:'https://www.google.com/search?q=',youtube:'https://www.youtube.com/results?search_query=',maps:'https://www.google.com/maps/search/?api=1&query=',github:'https://github.com/search?q=',wikipedia:'https://en.wikipedia.org/w/index.php?search='})[engine]+encodeURIComponent(query)
-module.exports={route,sites,settings,searchUrl,normalize}
+const settings = {
+  settings: '',
+  bluetooth: 'bluetooth',
+  display: 'display',
+  sound: 'sound',
+  wifi: 'network-wifi',
+  network: 'network',
+  battery: 'batterysaver',
+  notifications: 'notifications',
+  apps: 'appsfeatures',
+  camera: 'privacy-webcam',
+  microphone: 'privacy-microphone',
+  privacy: 'privacy',
+  wallpaper: 'personalization-background',
+  colors: 'colors',
+  themes: 'themes',
+  update: 'windowsupdate',
+  mouse: 'mousetouchpad',
+  keyboard: 'easeofaccess-keyboard',
+  storage: 'storagesense',
+  accounts: 'yourinfo',
+  startup: 'startupapps',
+  language: 'regionlanguage',
+  date: 'dateandtime',
+  printers: 'printers',
+  accessibility: 'easeofaccess',
+  focus: 'quiethours',
+  about: 'about',
+  taskbar: 'taskbar',
+  activation: 'activation',
+  power: 'powersleep'
+}
+const phrases = {
+  'కిందికి స్క్రోల్ చేయి': 'scroll down',
+  'పైకి స్క్రోల్ చేయి': 'scroll up',
+  'కాలిక్యులేటర్ తెరువు': 'open calculator',
+  'బ్రౌజర్ తెరువు': 'open browser',
+  'మళ్ళీ చేయి': 'again',
+  'malli chey': 'again',
+  'inka tagginchu': 'smaller',
+  'inka penchu': 'larger',
+  'chupinchu': 'show answer',
+  'ఆపు': 'stop'
+}
+const normalize = s => s.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '')
+const direct = (action, value) => ({
+  action,
+  value
+})
+const duration = (n, unit) => Math.round(Number(n) * ({
+  s: 1000,
+  m: 60000,
+  h: 3600000,
+  d: 86400000
+})[unit[0]])
 
+function route(raw, scope = 'general', custom = {}) {
+  let original = raw.trim().replace(/^(?:hey\s+)?arise\b[,\s]*/i, '').replace(
+    /^(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?/i, '')
+  let s = normalize(original),
+    m
+  s = Object.hasOwn(phrases, s) ? phrases[s] : s
+  s = s.replace(
+    /^(.*?)(one|two|three|four|five|six|seven|eight|nine|ten|fifteen|twenty|thirty|sixty) (seconds?|minutes?|hours?)\b/,
+    (_, start, n, unit) => start + ({
+      one: 1,
+      two: 2,
+      three: 3,
+      four: 4,
+      five: 5,
+      six: 6,
+      seven: 7,
+      eight: 8,
+      nine: 9,
+      ten: 10,
+      fifteen: 15,
+      twenty: 20,
+      thirty: 30,
+      sixty: 60
+    })[n] + ' ' + unit)
+
+  if (!s) return direct('hello')
+  if (/^(?:stop|cancel|stop everything|cancel everything)$/.test(s)) return direct('stop')
+  if (
+    /^(stop speaking|be quiet|mute voice|unmute voice|resume speaking|show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
+    .test(s)) return direct('control', s)
+  if (
+    /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again|a little more|more|even more)$/
+    .test(s)) return direct('repeat')
+  if ((m =
+      /^(?:stay |be |keep |go )?(?:silent|quiet|mute|silence)(?: for)? (\d+(?:\.\d+)?) (seconds?|minutes?|hours?|days?)$/
+      .exec(s))) return direct('quiet', duration(m[1], m[2]))
+  if ((m =
+      /^(?:remind me|tell me|notify me|check back|set (?:a )?timer)(?: in| after| for)? (\d+(?:\.\d+)?) (seconds?|minutes?|hours?|days?)(?: (?:to )?(.+))?$/
+      .exec(s))) return direct('timer', {
+    ms: duration(m[1], m[2]),
+    note: m[3] || 'Your timer has finished.'
+  })
+  if ((m = /^(?:in|after) (\d+) (seconds?|minutes?|hours?) (.+)$/.exec(s))) return direct('delay', {
+    ms: duration(m[1], m[2]),
+    command: original.replace(/^(?:in|after)\s+\S+\s+(?:seconds?|minutes?|hours?)\s+/i, '')
+  })
+  if ((m = /^remind me to (.+) in (\d+) (seconds?|minutes?|hours?)$/.exec(s))) return direct('timer', {
+    ms: duration(m[2], m[3]),
+    note: m[1]
+  })
+  if (/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s)) return direct(
+    'watch', original)
+  const key = binding(scope, s, custom)
+  if (key === null) return direct('disabled', s)
+  if (key === '@newchat') return direct('site', 'gemini')
+  if (key) return direct('keys', key)
+  if ((m = /^(?:turn on |enable |switch to |use )?(dark|light) mode$/.exec(s))) return direct('system', {
+    op: 'theme',
+    value: m[1]
+  })
+  if ((m = /^(?:set )?brightness (?:to )?(\d{1,3})(?:%| percent)?$/.exec(s))) return direct('system', {
+    op: 'brightness',
+    value: +m[1]
+  })
+  if ((m = /^(?:check )?(storage|network)(?: status)?$/.exec(s))) return direct('system', {
+    op: m[1]
+  })
+  if ((m = /^(?:fix|update|check|repair) (?:the )?shortcut (?:for )?(.+)$/.exec(s))) return direct('fix', m[1])
+  if ((m = /^(?:play|put on) (.+?) on youtube$/.exec(s))) return direct('video', m[1])
+  if ((m = /^open (?:google )?chrome and (?:search for |search google for )(.+)$/.exec(s))) return direct(
+    'chromeSearch', m[1])
+  if (s === 'list files') return direct('list')
+  if ((m = /^read file (.+)$/i.exec(original))) return direct('read', m[1])
+  if ((m = /^(?:create|save|write) (?:a )?(note|document|pdf|spreadsheet) ([^:]+):\s*([\s\S]+)$/i.exec(original)))
+    return direct(m[1].toLowerCase(), {
+      name: m[2].trim(),
+      text: m[3]
+    })
+  if ((m = /^(?:type|dictate) ([\s\S]+)$/i.exec(original))) return direct('type', m[1])
+  if ((m =
+      /^(?:send (?:a )?(?:whatsapp )?message (?:on whatsapp )?to |whatsapp |message )(.+?)(?: saying | that says |[:,] )([\s\S]+)$/i
+      .exec(original))) return direct('message', {
+    contact: m[1],
+    text: m[2]
+  })
+  if ((m = /^(?:remember (?:that )?|save memory )(.+)$/i.exec(original))) return direct('remember', m[1])
+  if ((m = /^(?:run (?:workflow|skill) |use skill )(.+)$/i.exec(original))) return direct('skill', m[1])
+  if ((m = /^(?:research|look up|check the web for|search the web for|find online) (.+)$/i.exec(original)))
+  return direct('research', m[1])
+  if ((m =
+      /^(?:what(?:'s| is) on (?:my |the )?screen|read (?:my |the )?screen|look at (?:my |the )?screen|analy[sz]e (?:my |the )?screen|screen)[,: ]*(.*)$/
+      .exec(s))) return direct('vision', m[1] || 'Describe the visible window and any errors.')
+  if (/^(take (?:a )?(?:ss|screenshot)|screenshot|capture screen)$/.test(s)) return direct('screenshot')
+  if ((m = /^(?:click|press (?:the )?button|point (?:to|at)) (.+)$/.exec(s))) return direct(s.startsWith(
+    'point') ? 'point' : 'click', m[1])
+  if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',
+    m[1])
+  if ((m =
+      /^(?:open (?:chrome|browser|youtube) and )?(?:search|find) (?:on )?(youtube|google|github|maps|wikipedia)(?: for)? (.+)$/
+      .exec(s))) return direct('search', {
+    engine: m[1],
+    query: m[2]
+  })
+  if ((m =
+      /^(?:open (?:chrome|browser) and )?search (?:for )?(.+?)(?: on (google|youtube|maps|github|wikipedia))?$/
+      .exec(s))) return direct('search', {
+    engine: m[2] || 'google',
+    query: m[1]
+  })
+  if ((m = /^(?:chrome open chesi )?youtube lo (.+) search chey(?:i)?$/.exec(s))) return direct('search', {
+    engine: 'youtube',
+    query: m[1]
+  })
+  if ((m = /^open installed app (.+)$/i.exec(original))) return direct('open', m[1])
+  if ((m = /^(?:open|start|launch) (.+)$/.exec(s)) && !
+    /\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(
+      m[1])) {
+    const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
+    if (Object.hasOwn(sites, name)) return direct('site', name)
+    if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
+    return direct('settings', name === 'settings' ? name : name.slice(0, -9))
+    return direct('open', name)
+  }
+  if ((m = /^(.+?) (?:open chey(?:i)?|తెరువు)$/.exec(s))) return direct('open', m[1])
+  if ((m =
+      /^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/
+      .exec(s))) return direct('window', {
+    op: m[1].replace('ise', 'ize').replace('centre', 'center'),
+    percent: Number(m[2] || 12)
+  })
+  if (
+    /^(?:time|date|what time is it|what is the date|system status|battery status|list apps|refresh apps|list tasks|list skills|what do you remember|what did i (?:say|ask)|check shortcuts)$/
+    .test(s)) return direct('info', s)
+  if ((m = /^press (.+)$/.exec(s))) {
+    const key = m[1].replace(/\s*(?:\+| plus )\s*/g, '+').replace('control', 'ctrl').replace('windows', 'meta')
+    if (validChord(key)) return direct('keys', key)
+  }
+  const quick = shortcut(s, 'win32')
+  if (quick?.action === 'scroll') return direct('scroll', Math.min(3000, Math.max(-3000, quick.dy)))
+  if (quick?.action === 'press') return direct('keys', quick.text)
+  if (/^(?:how (?:do|can|to)|why|explain|what|where|who|when|do not|don't|never)\b/.test(s)) return direct(
+    'answer', original)
+  return direct('model', original)
+}
+const searchUrl = ({
+  engine,
+  query
+}) => ({
+  google: 'https://www.google.com/search?q=',
+  youtube: 'https://www.youtube.com/results?search_query=',
+  maps: 'https://www.google.com/maps/search/?api=1&query=',
+  github: 'https://github.com/search?q=',
+  wikipedia: 'https://en.wikipedia.org/w/index.php?search='
+})[engine] + encodeURIComponent(query)
+module.exports = {
+  route,
+  sites,
+  settings,
+  searchUrl,
+  normalize
+}
