@@ -25,7 +25,13 @@
     "check:whisper": "node checks/whisper.js",
     "test": "node --test",
     "dist": "electron-builder --win nsis --x64 --publish never",
-    "smoke": "electron . --smoke"
+    "smoke": "electron . --smoke",
+    "bench": "node tools/bench-windows.cjs",
+    "bench:windows": "node tools/bench-windows.cjs",
+    "diagnose": "node tools/diagnose.cjs",
+    "check:powershell": "node tools/check-powershell.cjs",
+    "test:windows": "node tools/test-windows.cjs",
+    "release:ready": "node tools/release-ready.cjs"
   },
   "build": {
     "appId": "dev.dushu.arise2",

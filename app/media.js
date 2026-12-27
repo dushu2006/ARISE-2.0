@@ -29,7 +29,11 @@ function sentenceStream(say) {
 }
 
 // 16 kHz mono frames. Require sustained energy and keep a short lead-in.
-function speechGate(silence=22400) {
+// `sensitivity` (Settings, 0.5..2) scales the voicing threshold: higher
+// values demand louder speech (noisier rooms), lower values hear quieter
+// voices (at the cost of more false triggers).
+function speechGate(silence=22400, sensitivity=1) {
+  const scale = Number.isFinite(sensitivity) ? Math.min(2, Math.max(.5, sensitivity)) : 1
   let floor = .001,
     voiced = 0,
     quiet = 0,
@@ -37,7 +41,7 @@ function speechGate(silence=22400) {
     started = false
   return (rms, n) => {
     total += n
-    const active = rms > Math.max(.003, Math.min(.028, floor * 2.6))
+    const active = rms > Math.max(.003, Math.min(.028, floor * 2.6)) * scale
     if (!started && !active) floor += .12 * (rms - floor)
     if (active) {
       voiced += n
@@ -54,17 +58,142 @@ function speechGate(silence=22400) {
   }
 }
 
+// Echo-aware barge-in decision for live capture while audio is playing.
+// The speaker's own output leaks into the microphone at a roughly steady
+// level (the adaptive floor). User speech is markedly louder and sustained:
+// pass it through to the provider's VAD only after `need` consecutive loud
+// frames, so ARISE can hear interruptions without hearing itself.
+function bargeDecision(rms, state, need = 3) {
+  state.floor = Math.max(.002, Math.min(.06, state.floor))
+  if (rms > state.floor) state.floor += .04 * (rms - state.floor)
+  const threshold = Math.max(.018, state.floor * 2.8)
+  state.run = rms > threshold ? state.run + 1 : 0
+  return { pass: state.run >= need, threshold, run: state.run }
+}
+function bargeState() {
+  return { floor: .004, run: 0 }
+}
+// Spoken-output dedupe: the identical sentence sent to TTS again within a
+// few seconds is a repeated delivery (same answer re-announced), not a new
+// thing to say. Genuinely repeated answers arrive after the window or with
+// different wording.
+function isRepeatedSpeech(lastKey, lastAt, key, now, windowMs = 5000) {
+  return !!key && key === lastKey && now - lastAt < windowMs
+}
+
+// Ordered, cancellable playback segments. One controller instance owns
+// every audible segment (local TTS, provider TTS, Live PCM) so engines can
+// never compete: segments play strictly in enqueue order via pump(), and
+// interrupt() bumps the generation, stops every active source instantly,
+// and drops every queued segment — nothing superseded can sound afterwards.
+function PlaybackController() {
+  let generation = 0,
+    seq = 0,
+    pumping = false
+  const active = new Map(),
+    queue = []
+  const dropStale = () => {
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (queue[i].generation !== generation) {
+        const dropped = queue.splice(i, 1)[0]
+        dropped.state = 'cancelled'
+        dropped.onend?.('cancelled')
+      }
+    }
+  }
+  return {
+    get generation() {
+      return generation
+    },
+    enqueue(segment) {
+      const seg = {
+        id: segment.id || 'seg-' + (++seq),
+        generation,
+        play: segment.play,
+        onend: segment.onend,
+        state: 'queued'
+      }
+      queue.push(seg)
+      return seg
+    },
+    async pump() {
+      if (pumping) return
+      pumping = true
+      try {
+        while (queue.length) {
+          dropStale()
+          const seg = queue[0]
+          if (!seg) break
+          seg.state = 'playing'
+          active.set(seg.id, seg)
+          try {
+            await seg.play(() => seg.generation !== generation)
+          } catch {}
+          active.delete(seg.id)
+          if (queue[0] === seg) queue.shift()
+          const stale = seg.generation !== generation
+          seg.state = stale ? 'cancelled' : 'done'
+          seg.onend?.(seg.state)
+          dropStale()
+        }
+      } finally {
+        pumping = false
+      }
+    },
+    // Register an already-playing source (scheduled PCM, provider node,
+    // speechSynthesis utterance) so interrupt() can stop it instantly.
+    register(stop, id) {
+      const seg = { id: id || 'seg-' + (++seq), generation, stop, state: 'active' }
+      active.set(seg.id, seg)
+      return seg
+    },
+    release(seg) {
+      if (seg && active.get(seg.id) === seg) active.delete(seg.id)
+    },
+    interrupt(reason) {
+      generation++
+      const stops = [...active.values()]
+      const wasPlaying = new Set(stops.map(s => s.id))
+      for (const seg of stops) {
+        try {
+          seg.stop?.()
+        } catch {}
+      }
+      active.clear()
+      // Drop every queued segment. The playing segment's onend belongs to
+      // pump() (it fires exactly once when play() settles); segments that
+      // never started are completed here.
+      for (const seg of queue.splice(0)) {
+        seg.state = 'cancelled'
+        if (!wasPlaying.has(seg.id)) seg.onend?.('cancelled')
+      }
+      return { generation, stopped: stops.length, reason: reason || 'interrupt' }
+    },
+    snapshot() {
+      return {
+        generation,
+        active: [...active.keys()],
+        queued: queue.map(s => s.id)
+      }
+    }
+  }
+}
+
 function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket = null) {
   let ctx, stream, processor, mic, epoch = 0,
     next = 0,
     queue = [],
     talking = false,
     quietUntil = 0,
+    lastSpokenKey = '',
+    lastSpokenAt = 0,
     voiceId = 0,
     providerContext, pcm = new Set(),
     outAnalyser = null, micAnalyser = null,
+    speechSuppressed = false,
     providerAnalyser = null,
     fxRaf = 0, lastFxPush = 0
+  const playback = PlaybackController()
   const stopFxLoop = () => {
     if (fxRaf) { cancelAnimationFrame(fxRaf); fxRaf = 0 }
   }
@@ -97,7 +226,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
   const state = b => {
     if (talking !== b) {
       talking = b;
-      if (!b) quietUntil = Date.now() + 280
+      // Post-playback echo grace: speaker tail (room reflections, device
+      // latency) must decay before the microphone is trusted again.
+      if (!b) quietUntil = Date.now() + 900
       onTalk(b);
       call('speaking', b)
     }
@@ -105,7 +236,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
 
   function clear() {
     ++voiceId;
+    playback.interrupt('clear') // stops registered sources, bumps generation
     queue = [];
+    lastSpokenKey = ''
     speechSynthesis.cancel()
     providerContext?.close().catch(()=>{})
     providerContext=null
@@ -123,8 +256,10 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       return
     }
     const id = voiceId,
+      gen = playback.generation,
       u = queue.shift()
     state(true);
+    const seg = playback.register(() => speechSynthesis.cancel())
     u.onstart = () => {
       if (id === voiceId && !u.provider && audioFx) audioFx.ttsStart()
     }
@@ -132,8 +267,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       if (id === voiceId && !u.provider && audioFx) audioFx.ttsBoundary(0.88)
     }
     u.onend = u.onerror = () => {
+      playback.release(seg)
       if (!u.provider && audioFx) audioFx.ttsEnd()
-      if (id === voiceId) play()
+      if (id === voiceId && gen === playback.generation) play()
     };
     if(!u.provider)return speechSynthesis.speak(u)
     const render=async()=>{
@@ -157,43 +293,67 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       } else {
         node.connect(gain); gain.connect(context.destination)
       }
-      node.onended=u.onend
+      seg.stop = () => { try { node.stop() } catch {} } // interrupt stops this exact source
+      node.onended = () => u.onend?.()
       node.start()
     }
     render().catch(()=>{
-      if(id===voiceId){
-        onLevel(0)
-        if(typeof notice==='function')notice('Provider speech failed. Using Windows speech.')
+      if(id!==voiceId)return
+      onLevel(0)
+      const policy = (u.settings && u.settings.voiceFallback) || 'visual'
+      const localAllowed = typeof window !== 'undefined' && window.AriseAck?.voiceFallbackAllowsLocal ?
+        window.AriseAck.voiceFallbackAllowsLocal(policy) : policy === 'local'
+      if (localAllowed) {
+        if(typeof notice==='function')notice('Provider speech failed. Using Windows speech, as allowed in Settings.')
         speechSynthesis.speak(u)
+      } else {
+        // Never silently switch to an unrelated default voice. Show the
+        // problem visually and move on; the text answer remains on screen.
+        if(typeof notice==='function')notice('Provider speech is unavailable. The answer is shown as text; ARISE will not switch voices unless Windows voice fallback is enabled in Settings.')
+        u.onend?.()
       }
     })
   }
 
   function say(text, s) {
-    if (!s.talk || s.quiet > Date.now()) return
+    if (speechSuppressed || !s.talk || s.speechMuted || s.quiet > Date.now()) return
     const clean = text.replace(/https?:\/\/\S+/gi, 'link').replace(/[*#_`]/g, '').slice(0, 3500)
+    const speechKey = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    if (isRepeatedSpeech(lastSpokenKey, lastSpokenAt, speechKey, Date.now())) return
+    lastSpokenKey = speechKey
+    lastSpokenAt = Date.now()
     const chunks = clean.match(/[^.!?\n]{1,200}[.!?]?/g) || []
     const start = !queue.length && !talking
     for (const chunk of chunks) {
       const u = new SpeechSynthesisUtterance(chunk)
       u.provider=s.modelMode==='speech'
+      u.settings={voiceFallback:s.voiceFallback, modelMode:s.modelMode}
       u.rate = s.rate;
       u.lang = s.locale || 'en-US';
       u.volume = s.volume
-      const voice = speechSynthesis.getVoices().find(v => v.name === s.voice && (!s.localOnly || v.localService))
-      const chosen = voice || speechSynthesis.getVoices().find(v => v.localService && v.lang.startsWith('en'))
+      const voices = speechSynthesis.getVoices()
+      const voice = voices.find(v => v.name === s.voice && (!s.localOnly || v.localService))
+      // A user-selected voice that is unavailable must not silently become a
+      // different voice. With no explicit choice, the local default is used.
+      // Provider utterances never take a local voice unless fallback is allowed.
+      const chosen = u.provider && s.voiceFallback!=='local' ? null :
+        voice || (!s.voice ? voices.find(v => v.localService && v.lang.startsWith('en')) : null)
       if (chosen) {
         u.voice = chosen;
         u.lang = chosen.lang
       }
-      if (!chosen && s.localOnly && speechSynthesis.getVoices().length) continue
+      if (!chosen && !u.provider && s.voice && voices.length) {
+        if(typeof notice==='function')notice('The selected Windows voice is unavailable. Choose a voice in Settings.')
+        continue
+      }
+      if (!chosen && s.localOnly && voices.length && !u.provider) continue
       queue.push(u)
     }
     if (start) play()
   }
 
   function output(b64, s) {
-    if (!ctx || s.quiet > Date.now() || !s.talk) return
+    if (!ctx || speechSuppressed || s.speechMuted || s.quiet > Date.now() || !s.talk) return
     const raw = atob(b64),
       bytes = Uint8Array.from(raw, c => c.charCodeAt(0)),
       ints = new Int16Array(bytes.buffer)
@@ -218,8 +378,10 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     src.start(next);
     next += buf.duration
     pcm.add(src);
+    const seg = playback.register(() => { try { src.stop() } catch {} })
     state(true);
     src.onended = () => {
+      playback.release(seg)
       if (!pcm.delete(src)) return;
       if (!pcm.size && !speechSynthesis.speaking) play()
     }
@@ -244,27 +406,48 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     }
   }
 
+  const captureState = { retried: false, barge: bargeState() }
   async function capture({
     mode,
     sampleRate=16000, microphone,
-    id
+    id, sensitivity = 1
   }) {
+    speechSuppressed = false // a new user turn may be spoken to again
     stop();
     const token = epoch
     try {
-      const acquired = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          ...(microphone ? {
-            deviceId: {
-              exact: microphone
-            }
-          } : {}),
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        }
-      })
+      let acquired
+      try {
+        acquired = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...(microphone ? {
+              deviceId: {
+                exact: microphone
+              }
+            } : {}),
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        })
+      } catch (micErr) {
+        // Device recovery: a selected microphone that vanished (unplugged,
+        // driver reset) gets ONE retry with the system default device.
+        // Named in the notice; never an unbounded retry loop.
+        if (!microphone || captureState.retried || token !== epoch) throw micErr
+        captureState.retried = true
+        onNotice('Your selected microphone was unavailable; trying the default microphone.')
+        acquired = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        })
+      }
+      captureState.retried = false
       if (token !== epoch) {
         acquired.getTracks().forEach(t => t.stop());
         return
@@ -286,7 +469,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       processor = ctx.createScriptProcessor(1024, 1, 1)
       const parts = [];
       let count = 0
-      const gate = speechGate(mode==='whisper'?14400:22400)
+      const gate = speechGate(mode==='whisper'?14400:22400, sensitivity)
       if (mode !== 'live') await call('inputReady', {
         id,
         mode
@@ -305,9 +488,16 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
         onLevel(Math.min(1, rms * 12))
         const muted = talking || Date.now() < quietUntil
         if (mode === 'live') {
+          // Echo-aware barge-in: while ARISE is speaking — and during the
+          // short post-playback grace while speaker tail decays — forward
+          // audio only when sustained loud frames indicate the USER
+          // speaking (not speaker echo at the adaptive floor). Outside
+          // playback and its grace, all audio streams normally.
+          const pass = !muted || bargeDecision(rms, captureState.barge).pass
+          if (pass) speechSuppressed = false // the user spoke again: speech may resume
           call('audio', {
             id,
-            bytes: muted ? new Uint8Array(samples.length * 2) : new Uint8Array(samples.buffer)
+            bytes: (muted && !pass) ? new Uint8Array(samples.length * 2) : new Uint8Array(samples.buffer)
           });
           return
         }
@@ -352,12 +542,38 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       }
     }
   }
+  // Instant barge-in/cancel: stop every active+queued segment now. The
+  // generation bump also invalidates any delayed completion callback.
+  function interruptPlayback(reason) {
+    const stopped = playback.interrupt(reason || 'interrupt')
+    queue = [] // drop queued utterances so the next say() starts cleanly
+    for (const n of pcm) {
+      try { n.stop() } catch {}
+    }
+    pcm.clear()
+    next = 0
+    speechSynthesis.cancel()
+    if (audioFx) audioFx.ttsEnd()
+    state(false)
+    return stopped
+  }
+  // Hard speech stop: clear everything audible AND suppress anything new
+  // (late PCM/TTS) until the next capture turn. setSpeechSuppressed(false)
+  // re-enables immediately (explicit Test speech is the only user of that).
+  function setSpeechSuppressed(on) {
+    speechSuppressed = !!on
+    if (on) clear()
+    return speechSuppressed
+  }
   return {
     say,
     clear,
     output,
     stop,
-    capture
+    capture,
+    interruptPlayback,
+    setSpeechSuppressed,
+    playbackSnapshot: () => playback.snapshot()
   }
 }
 
@@ -390,4 +606,4 @@ function wav(parts, count) {
   }
   return b
 }
-if(typeof module!=='undefined')module.exports={wav}
+if(typeof module!=='undefined')module.exports={wav,bargeDecision,bargeState,PlaybackController,speechGate,isRepeatedSpeech}

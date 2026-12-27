@@ -125,12 +125,31 @@ function route(raw, scope = 'general', custom = {}) {
     })[n] + ' ' + unit)
 
   if (!s) return direct('hello')
-  if (/^(?:stop|cancel|stop everything|cancel everything)$/.test(s)) return direct('stop')
+  // Voice control is deliberately finer-grained than a single "stop":
+  // speech mute (speaker only), microphone mute, stop-speaking, cancel the
+  // current task and cancel-everything are different actions in runtime.
+  if (/^(?:stop everything|cancel everything|(?:stop|cancel) all(?: tasks)?|abort everything)$/.test(s))
+    return direct('cancel-all')
+  if (/^(?:cancel|stop|abort) (?:(?:the|this) (?:current )?|current )?(?:task|it|that)$/.test(s))
+    return direct('cancel-task', /\b(?:it|that)$/.test(s) ? 'it' : 'current')
+  if (/^(?:stop|halt|cancel)$/.test(s)) return direct('stop')
+  if (/^(?:mute|unmute) (?:the )?(?:mic|microphone)(?: muted)?$/.test(s))
+    return direct(s.startsWith('mute') ? 'mic-mute' : 'mic-unmute')
+  if (/^(?:stop speaking|stop talking)$/.test(s)) return direct('stop-speaking')
+  if (/^(?:unmute|unmute voice|resume speaking|you can speak(?: again)?|speak again)$/.test(s))
+    return direct('speech-unmute')
+  if (/^(?:keep it running|leave it running|don't cancel(?: it)?|do not cancel(?: it)?)$/.test(s))
+    return direct('control', 'keep-running')
+  if (/^(?:mute|mute voice|be quiet|keep quiet|be silent|stay quiet|just stay quiet|silence|quiet)$/.test(s))
+    return direct('speech-mute')
   if (
-    /^(stop speaking|be quiet|mute voice|unmute voice|resume speaking|show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
+    /^(show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
     .test(s)) return direct('control', s)
   if (/^(?:end|stop|close|turn off|disconnect|exit|quit) (?:the )?(?:voice|listening|live(?: voice| session)?|mic(?:rophone)?)$/.test(s))
     return direct('control', 'end voice')
+  if ((m =
+      /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again)(?:,?\s+but\s+(?:now\s+)?(?:use|with)\s+(.+?))(?:\s+this time)?$/
+      .exec(s))) return direct('repeat-modified', m[1])
   if (
     /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again|a little more|more|even more)$/
     .test(s)) return direct('repeat')
@@ -151,6 +170,20 @@ function route(raw, scope = 'general', custom = {}) {
     ms: duration(m[2], m[3]),
     note: m[1]
   })
+  if ((m =
+      /^(?:run|execute)\s+(.+?)(?:\s+in\s+(?:the\s+)?terminal)?\s+and\s+(?:tell|notify|inform)\s+me\s+when\s+(?:it|that)\s+finishes$/
+      .exec(s))) return direct('watch-command', m[1])
+  if ((m =
+      /^bring back the (document|file|spreadsheet|presentation|drawing|code|window) i was (?:editing|working on|using)$/
+      .exec(s))) return direct('refocus-last', m[1])
+  if (/video i watched (?:yesterday|earlier|before|last (?:night|time|week))/.test(s) &&
+    /\b(?:play|open|resume|reopen|show)\b/.test(s)) return direct('replay-video', s)
+  if ((m =
+      /^find (?:my )?(?:latest|most recent) ([a-z0-9+#.]+) project and open it in (.+)$/.exec(s)))
+    return direct('open-project', {
+      kind: m[1],
+      app: m[2]
+    })
   if (/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s) &&
     !/^(?:watch|monitor) (?:my |the |this )?screen\b/.test(s)) return direct('watch', original)
   const key = binding(scope, s, custom)
@@ -174,6 +207,8 @@ function route(raw, scope = 'general', custom = {}) {
   })
   if ((m = /^(?:fix|update|check|repair) (?:the )?shortcut (?:for )?(.+)$/.exec(s))) return direct('fix', m[1])
   if ((m = /^(?:play|put on) (.+?) on youtube$/.exec(s))) return direct('video', m[1])
+  if ((m = /^(?:find|search) (.+?) videos? on youtube$/.exec(s))) return direct('search', { engine: 'youtube', query: m[1] })
+  if ((m = /^play (.+?) videos?$/.exec(s))) return direct('video', m[1])
   if ((m = /^open (?:google )?chrome and (?:search for |search google for )(.+)$/.exec(s))) return direct(
     'chromeSearch', m[1])
   if (s === 'list files') return direct('list')
@@ -195,12 +230,36 @@ function route(raw, scope = 'general', custom = {}) {
   if ((m = /^(?:research|look up|check the web for|search the web for|find online) (.+)$/i.exec(original)))
   return direct('research', m[1])
   // Local clipboard commands must never match the prefix of a vision request.
+  if (/^(?:save (?:this|the) screenshot|capture (?:my |the )?screen and save)$/.test(s))
+    return direct('screenshot', { save: true })
   if (/^(?:take (?:a )?(?:ss|screenshot)|screenshot|capture (?:my |the )?screen)$/.test(s))
     return direct('screenshot')
   if (/^(?:(?:tell me )?what (?:can|do) you see on (?:my |the |this )?screen|(?:describe|show me) (?:what's|what is) on (?:my |the |this )?screen|describe (?:my |the |this )?screen)(?: right now| now)?$/.test(s))
     return direct('vision', s)
-  if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
-    return direct('vision', m[1] || 'Describe the visible window and any errors.')
+  if ((m = /^((?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen))(?:[,: ]+(.+))?$/.exec(s)))
+    return direct('vision', m[2] || (/^read\b/.test(m[1]) ? m[1] : 'Describe the visible window and any errors.'))
+  if (/^(?:check )?(?:what|which) error\b.*\bscreen\b|error (?:is )?(?:showing|visible) (?:on|in) (?:my|the) screen/.test(s))
+    return direct('vision', 'Explain the error visible on screen and how to solve it.')
+  // Ordinal clicks inspect the current window's accessibility structure
+  // and pick by position ("click the first result"), never by guessing a
+  // control literally named "first result".
+  if ((m = /^((?:double|right)[ -]click|click|press|point(?: to| at)?)(?: (?:on|at))? (?:the )?(first|second|third|fourth|fifth|last)(?: (result|item|link|entry|option|button|tab|control|element))?$/.exec(s))) {
+    const verb = m[1].replace('double', 'double').startsWith('point') ? 'point' : 'click'
+    const ordinal = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, last: -1 }[m[2]]
+    const value = { ordinal, noun: m[3] || 'item' }
+    if (m[1].startsWith('double')) value.count = 2
+    if (m[1].startsWith('right')) value.button = 'right'
+    return direct(verb, value)
+  }
+  // Pointer-context clicks ("click this button") act at the current
+  // pointer position; the fast path resolves the control under the
+  // pointer through accessibility before any mouse fallback.
+  if ((m = /^((?:double|right)[ -]click|click)(?: (?:on|at))? (?:this|that|it)(?: (button|control|element|target))?$/.exec(s)) ||
+      /^click (?:here|there|it|current (?:position|spot|cursor))$/.test(s)) {
+    const verb = m?.[1] || 'click'
+    const value = { cursor: true, button: verb.startsWith('right') ? 'right' : 'left', count: verb.startsWith('double') ? 2 : 1 }
+    return direct('click', value)
+  }
   if ((m = /^(double|right)[ -]click(?: (?:on |at )?(?:here|there|it|the target|current (?:position|spot|cursor)))?$/.exec(s)))
     return direct('click', {
       cursor: true,
@@ -211,7 +270,7 @@ function route(raw, scope = 'general', custom = {}) {
     const coords = parseCoords(m[2])
     const opts = { button: m[1] === 'right' ? 'right' : 'left', count: m[1] === 'double' ? 2 : 1 }
     if (coords) return direct('click', { ...coords, ...opts })
-    return direct('click', { label: m[2].replace(/^chat\s+/i, ''), ...opts })
+    return direct('click', { label: m[2].replace(/^chat\s+/i, '').replace(/\s+(?:button|control|link|tab)$/i, ''), ...opts })
   }
   if ((m = /^(?:click(?: (?:on|at))?|point (?:to|at)) (?:the )?(-?\d{1,5}\s*(?:,\s*|\s+)-?\d{1,5})$/.exec(s))) {
     const coords = parseCoords(m[1])
@@ -220,7 +279,7 @@ function route(raw, scope = 'general', custom = {}) {
   if (/^click (?:here|there|it|current (?:position|spot|cursor))$/.test(s))
     return direct('click', { cursor: true, button: 'left', count: 1 })
   if ((m = /^(?:click(?: on)?|press (?:the )?button|point (?:to|at)) (?:the )?(.+)$/.exec(s))) return direct(s.startsWith(
-    'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, ''))
+    'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, '').replace(/\s+(?:button|control|link|tab)$/i, ''))
   if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',
     m[1])
   if ((m =
@@ -248,10 +307,29 @@ function route(raw, scope = 'general', custom = {}) {
     if (Object.hasOwn(sites, siteName)) return direct('site', siteName)
   }
   if ((m = /^open installed app (.+)$/i.exec(original))) return direct('open', m[1])
+  // Outcome phrasings for the same intent: "get Chrome running",
+  // "bring back the Chrome window", "open the browser I normally use".
+  if ((m = /^(?:bring back|restore|bring up|show me again)(?: the| my)? (.+?)(?: window| app)?$/.exec(s))) {
+    const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
+    // "restore window" / "restore it" stay window operations, handled below.
+    if (!['', 'window', 'it', 'this'].includes(name)) {
+      if (Object.hasOwn(sites, name)) return direct('site', name)
+      if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
+        return direct('settings', name === 'settings' ? name : name.slice(0, -9))
+      return direct('open', name)
+    }
+  }
+  if ((m = /^(?:get|have) (.+?) (?:running|started|up)$/.exec(s))) {
+    const name = m[1].replace(/^(?:the |my )/, '')
+    if (Object.hasOwn(sites, name)) return direct('site', name)
+    return direct('open', name)
+  }
   if ((m = /^(?:open|start|launch) (.+)$/.exec(s)) && !
     /\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(
       m[1])) {
     const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
+      .replace(/^(?:browser i normally use|my (?:usual|default) browser|(?:usual|default) browser)$/, 'browser')
+      .replace(/^(?:latest\s+)?(?:python|javascript|js|java|node|web)?\s*project(?: in (vscode|visual studio code))?$/, (mm, ed) => ed ? 'project:' + ed : 'project')
     if (Object.hasOwn(sites, name)) return direct('site', name)
     if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
     return direct('settings', name === 'settings' ? name : name.slice(0, -9))
@@ -259,11 +337,18 @@ function route(raw, scope = 'general', custom = {}) {
   }
   if ((m = /^(.+?) (?:open chey(?:i)?|తెరువు)$/.exec(s))) return direct('open', m[1])
   if ((m =
-      /^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/
+      /^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre|close)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/
       .exec(s))) return direct('window', {
     op: m[1].replace('ise', 'ize').replace('centre', 'center'),
     percent: Number(m[2] || 12)
   })
+  if (/^(?:switch (?:to )?(?:the )?(?:next )?window|alt[ -]tab)$/.test(s)) return direct('keys', 'alt+tab')
+  if (/^(?:lock (?:my )?(?:pc|computer|laptop)|lock screen)$/.test(s)) return direct('keys', 'meta+l')
+  if ((m = /^(?:close|quit|exit) (.+)$/.exec(s)) &&
+    !/^(?:this|the|current|it)(?: window)?$/.test(m[1]) && !m[1].endsWith(' window')) {
+    const app = m[1].trim().replace(/^(?:the|my) /, '').replace(/ app$/, '').trim()
+    if (app && app !== 'app') return direct('close-app', app)
+  }
   if (
     /^(?:time|date|what time is it|what is the date|system status|battery status|list apps|refresh apps|list tasks|list skills|what do you remember|what did i (?:say|ask)|check shortcuts)$/
     .test(s)) return direct('info', s)
@@ -277,6 +362,8 @@ function route(raw, scope = 'general', custom = {}) {
   if (quick?.action === 'press') return direct('keys', quick.text)
   if (quick?.action === 'double_click') return direct('click', { cursor: true, button: 'left', count: 2 })
   if (quick?.action === 'right_click') return direct('click', { cursor: true, button: 'right', count: 1 })
+  if ((m = /^go to (.+)$/.exec(s)) && Object.hasOwn(sites, m[1])) return direct('site', m[1])
+  if (/\bon (?:my |the )?screen\b/.test(s) && /explain|read|describe|what|error/i.test(s)) return direct('vision', original)
   if (/^(?:how (?:do|can|to)|why|explain|what|where|who|when|do not|don't|never)\b/.test(s)) return direct(
     'answer', original)
   return direct('model', original)
@@ -291,10 +378,30 @@ const searchUrl = ({
   github: 'https://github.com/search?q=',
   wikipedia: 'https://en.wikipedia.org/w/index.php?search='
 })[engine] + encodeURIComponent(query)
+// "Do that again, but use Edge this time": swap the previously used
+// app/browser token in the last goal for the replacement. Returns null
+// when the goal contains no swappable token (caller must ask, not guess).
+const REPEATABLE_APPS = ['chrome', 'edge', 'firefox', 'brave', 'opera', 'arc', 'vscode', 'code',
+  'antigravity', 'notepad', 'calculator', 'paint', 'spotify', 'youtube']
+function modifyRepeat(goal, replacement) {
+  const rep = String(replacement || '').trim()
+  if (!rep || !goal) return null
+  if (REPEATABLE_APPS.some(a => a === rep.toLowerCase())) {
+    // still fine: replacing a *different* app below
+  }
+  for (const app of REPEATABLE_APPS) {
+    if (app === rep.toLowerCase()) continue
+    const re = new RegExp('\\b' + app + '\\b', 'i')
+    if (re.test(goal)) return goal.replace(re, rep)
+  }
+  return null
+}
+
 module.exports = {
   route,
   sites,
   settings,
   searchUrl,
-  normalize
+  normalize,
+  modifyRepeat
 }

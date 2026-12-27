@@ -35,4 +35,14 @@ $items += Add-Exe 'Calculator' "$env:SystemRoot\System32\calc.exe" -known $true
 $items += Add-Exe 'Notepad' "$env:SystemRoot\System32\notepad.exe" -known $true
 $items += Add-Exe 'Paint' "$env:SystemRoot\System32\mspaint.exe" -known $true
 $items += Add-Exe 'Task Manager' "$env:SystemRoot\System32\Taskmgr.exe"
+# Start Menu shortcuts are a launch-recovery mechanism when no executable
+# or AppID was discovered (e.g. portable apps linked from the Start Menu).
+foreach($menuRoot in @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs","$env:APPDATA\Microsoft\Windows\Start Menu\Programs")){
+ if ($menuRoot -and (Test-Path -LiteralPath $menuRoot)){
+   $items += @(Get-ChildItem -LiteralPath $menuRoot -Recurse -Filter '*.lnk' -ErrorAction SilentlyContinue | ForEach-Object {
+     $linkName=[IO.Path]::GetFileNameWithoutExtension($_.Name)
+     if($linkName){[pscustomobject]@{name=$linkName;path=$_.FullName}}
+   })
+ }
+}
 ConvertTo-Json -InputObject @($items | Where-Object {$_ -and $_.name} | Sort-Object name) -Compress

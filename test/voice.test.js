@@ -165,13 +165,26 @@ test('Simultaneous Live requests for the same view share a capture and answer bo
     assert.deepEqual(sent.filter(m => m.toolResponse).map(m => m.toolResponse.functionResponses[0].id), [
       'x', 'y'
     ])
+    // Same-turn repeats never re-execute, and neither does a model-only
+    // call in a later turn (turnComplete alone is not a new instruction).
+    // Only new user speech opens a fresh intent budget.
     send('z')
+    assert.equal(jobs.length, 1)
+    await new Promise(setImmediate)
+    ws.emit('message', JSON.stringify({ serverContent: { turnComplete: true } }))
+    send('z2')
+    assert.equal(jobs.length, 1)
+    await new Promise(setImmediate)
+    ws.emit('message', JSON.stringify({ serverContent: { inputTranscription: { text: 'screen what can you see on the screen' } } }))
+    send('z3')
     assert.equal(jobs.length, 2)
     voice.reset()
     assert.equal(jobs[1].session.signal.aborted, true)
     jobs[1].resolve('Stale response')
     await new Promise(setImmediate)
-    assert.equal(sent.filter(m => m.toolResponse).length, 2)
+    // x, y (first execution), z + z2 (answered from the single execution);
+    // the stale z3 result after reset is never answered.
+    assert.equal(sent.filter(m => m.toolResponse).length, 4)
   } finally {
     voice.reset()
   }
@@ -225,6 +238,8 @@ test('ARISE Live has action instructions and narrowly scoped recovery', () => {
     name: 'Example'
   }).setup.systemInstruction.parts[0].text
   assert.match(prompt, /call operate immediately/)
+  assert.match(prompt, /Do not speak a generic acknowledgement/)
+  assert.doesNotMatch(prompt, /Use a short acknowledgement/)
   assert.match(prompt, /Formal/)
   assert.match(prompt, /Example/)
   assert.equal(missedCommand('Open Notepad.', "I can't open apps."), 'open notepad')

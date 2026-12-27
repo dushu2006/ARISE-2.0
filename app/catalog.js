@@ -17,7 +17,9 @@ const groups = {
     'open file': 'ctrl+o',
     'new document': 'ctrl+n',
     'close tab': 'ctrl+w',
-    'close window': 'alt+f4',
+    // No default key chord for closing windows: 'close window' resolves to
+    // the targeted WM_CLOSE window operation in the router, never Alt+F4
+    // aimed at whatever happens to be foreground.
     'switch apps': 'alt+tab',
     'show desktop': 'meta+d',
     'task view': 'meta+tab',

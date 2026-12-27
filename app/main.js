@@ -33,7 +33,8 @@ const {
 } = require('./voice'), {
   profile,
   complete,
-  endpoints
+  endpoints,
+  breakers
 } = require('./ai')
 const {
   browser
@@ -244,24 +245,23 @@ function emit(event, data) {
     } else if (data === 'hide answer') {
       expanded = false;
       floating()
-    } else if (['unmute voice', 'resume speaking'].includes(data)) {
-      store.set('settings', {
-        ...prefs(),
-        talk: true,
-        quiet: 0
-      });
+    } else if (['speech-unmute', 'unmute voice', 'resume speaking'].includes(data)) {
+      // Runtime already cleared speechMuted/quiet in settings; just refresh UI.
       sendBoth('config', store.public())
+    } else if (data === 'speech-mute') {
+      sendBoth('stopSpeech');
+      sendBoth('config', store.public())
+    } else if (data === 'stop-speaking') {
+      sendBoth('stopSpeech')
     } else if (data === 'end voice') {
       setImmediate(() => {
         voice.idle()
         sendBoth('stop')
       })
     } else if (['stop speaking', 'be quiet', 'mute voice'].includes(data)) {
-      if (data !== 'stop speaking') store.set('settings', {
-        ...prefs(),
-        talk: false
-      })
-      sendBoth('silence');
+      // Legacy values (no longer routed): stop speech without flipping the
+      // user's 'talk' preference off permanently.
+      sendBoth('stopSpeech');
       sendBoth('config', store.public())
     }
   }
@@ -272,6 +272,11 @@ function emit(event, data) {
       body: String(data).slice(0, 150),
       silent: true
     }).show()
+  }
+  if (event === 'wakeState') {
+    if (data?.state === 'instruction' && data.detectedAt && rt?.perf)
+      rt.perf.mark('wake.detected-to-listening', Date.now() - data.detectedAt)
+    floating()
   }
   if (event === 'mic') {
     if (!['off', 'wake'].includes(data)) hidden = false;
@@ -284,6 +289,16 @@ function emit(event, data) {
   if (event === 'silence') sendBoth('config', store.public())
   if (['audioStop', 'pcm', 'capture', 'audioInterrupt'].includes(event)) send(home, event, data)
   else sendBoth(event, data)
+}
+
+// Non-closed provider circuit breakers for the dashboard/diagnostics.
+// Contains provider/model/capability/state only — never credentials.
+function breakerSnapshot() {
+  try {
+    return breakers.snapshot((prefs().profiles || []))
+  } catch {
+    return []
+  }
 }
 
 function snapshot() {
@@ -300,6 +315,9 @@ function snapshot() {
     groups,
     labels,
     endpoints,
+    perf: rt?.perf ? rt.perf.snapshot() : [],
+    traces: rt?.perf ? rt.perf.traces() : [],
+    breakers: breakerSnapshot(),
     mode: voice.mode,
     root
   }
@@ -382,11 +400,21 @@ function settings(values) {
     next = {
       ...s
     }
-  for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
-      'particlesEnabled', 'particlePointer', 'particlePowerSave'
+  for (const k of ['wake', 'talk', 'speechMuted', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
+      'startup', 'learn', 'autoLearn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
+      'particlesEnabled', 'particlePointer', 'particlePowerSave', 'taskStartAck', 'announceCompletion',
+      'announceProgress'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
+  if (typeof values.wake === 'boolean') next.wakeExplicit = true
+  if (Number.isFinite(values.micSensitivity)) next.micSensitivity = Math.min(2, Math.max(.5, values.micSensitivity))
+  if (['visual', 'local'].includes(values.voiceFallback)) next.voiceFallback = values.voiceFallback
+  else if ('voiceFallback' in values) next.voiceFallback = 'visual'
+  if (['concise', 'balanced', 'detailed'].includes(values.verbosity)) next.verbosity = values.verbosity
+  else if ('verbosity' in values) next.verbosity = 'balanced'
+  const personalityModes = ['Professional', 'Neutral', 'Friendly', 'Concise', 'Detailed', 'Formal']
+  if (personalityModes.includes(values.personality)) next.mode = values.personality
+  else if ('mode' in values && !personalityModes.includes(next.mode)) next.mode = 'Professional'
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
       'shortcut', 'realtimeProfile','realtimeModel','realtimeVoice','speechEngine', 'particleQuality', 'particleColorMode'
     ])
@@ -443,7 +471,8 @@ async function ipc(event, key, value) {
     case 'get':
       return isOrb ? {
         config: store.public(),
-        mode: voice.mode
+        mode: voice.mode,
+        wake: voice.wakeSnapshot ? voice.wakeSnapshot() : null
       } : snapshot()
     case 'newChat':
       if (rt.jobs.size) throw Error('Finish or stop current tasks first.');
@@ -456,11 +485,17 @@ async function ipc(event, key, value) {
       return
     case 'command':
       if (typeof value === 'string') return rt.run(value);
+      if (value && typeof value.text === 'string' && value.text.trim())
+        return rt.run(value.text, 'direct', null, null, {
+          requestId: String(value.id || ''),
+          sessionId: 'ui'
+        });
       break
     case 'stop':
       rt.abort(value || undefined);
       if (!value) {
         voice.idle();
+        sendBoth('stopSpeech');
         emit('stop')
       }
       return
@@ -484,6 +519,15 @@ async function ipc(event, key, value) {
     case 'testInput':
       send(home, 'audioInterrupt')
       voice.listen('test')
+      return
+    case 'testWake':
+      voice.testWake()
+      return
+    case 'stopWakeTest':
+      voice.stopWakeTest()
+      return
+    case 'deviceChange':
+      if (voice.mode === 'off') voice.resumeWake('microphone changed')
       return
     case 'inputReady':
       return voice.readyInput(value.id, value.mode)
@@ -614,7 +658,10 @@ async function ipc(event, key, value) {
       return
     }
     case 'skill':
-      store.learn(value.name, value.steps, true);
+      // Editing an existing workflow goes through updateSkill (version bump,
+      // failure strikes cleared); a brand-new name is learned as-is.
+      if (store.skill(value.name)) store.updateSkill(value.name, value.steps);
+      else store.learn(value.name, value.steps, true);
       emit('update');
       return
     case 'dropSkill':
@@ -782,6 +829,99 @@ async function smokeTest() {
   assert.match(sample, /logical processors/)
   assert(store.history().some(x => x.body === sample))
   console.log('ARISE_CHECK local routing and readback')
+  // Opt-in harmless-window replay check (ARISE_WINDOWS_REPLAY_CHECK=1):
+  // two temporary Notepad files prove the critical Windows bug is fixed —
+  // one authorised Alt+F4 closes the first temp window, a model repeat
+  // under the same user intent must not touch the sentinel second window,
+  // and a genuine new intent still works. Temp files only; both windows
+  // are closed by the check itself.
+  if (process.env.ARISE_WINDOWS_REPLAY_CHECK === '1') {
+    const os = require('node:os')
+    const { spawn } = require('node:child_process')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arise-replay-'))
+    const waitMs = ms => new Promise(r => setTimeout(r, ms))
+    const exists = h => { try { return !!h && win.inspect(h).handle === h && win.inspect(h).pid !== 0 } catch { return false } }
+    const openTemp = async name => {
+      const file = path.join(dir, name)
+      fs.writeFileSync(file, 'harmless replay check\r\n')
+      const child = spawn('notepad.exe', [file], { stdio: 'ignore' })
+      child.unref()
+      for (let i = 0; i < 60; i++) {
+        await waitMs(150)
+        const t = win.target()
+        if (t && String(t.title || '').includes(name)) return t
+      }
+      throw Error('temporary Notepad window did not appear: ' + name)
+    }
+    const probeRt = new Runtime({ store, emit, win, ask: async () => true, external: async () => {} })
+    const live = { signal: new AbortController().signal, approved: false }
+    let firstWin = null, sentinel = null
+    try {
+      firstWin = await openTemp('arise-first.txt')
+      const first = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-1', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-1', turnId: 'replay-check:0'
+      })
+      assert.match(first, /Shortcut sent to/)
+      await waitMs(500)
+      assert.equal(exists(firstWin.handle), false, 'authorised Alt+F4 should close the first temp window')
+      sentinel = await openTemp('arise-sentinel.txt')
+      assert.notEqual(sentinel.handle, firstWin.handle)
+      const repeat = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-1', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-2', turnId: 'replay-check:1'
+      })
+      assert.equal(repeat, first)
+      await waitMs(300)
+      assert.equal(exists(sentinel.handle), true, 'model repeat must not touch the sentinel window')
+      const second = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-2', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-3', turnId: 'replay-check:2'
+      })
+      assert.match(second, /Shortcut sent to/)
+      await waitMs(500)
+      assert.equal(exists(sentinel.handle), false, 'a genuine new intent should still work')
+      console.log('ARISE_CHECK replay guard harmless windows: one Alt+F4, sentinel untouched')
+    } finally {
+      for (const w of [firstWin, sentinel]) {
+        // Cleanup only by the exact handles this check opened — never by
+        // app name alone, which could match a user's own Notepad window.
+        if (w && exists(w.handle)) try { await win.closeApp('notepad', new AbortController().signal, w.handle) } catch {}
+      }
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+  }
+  // Opt-in harmless-window click check (ARISE_WINDOWS_CLICK_CHECK=1):
+  // opens Settings, clicks its sidebar "Home" control through the local
+  // UIA fast path, and closes only the Settings window this check opened.
+  // No screenshot/OCR/cloud fallback is configured in the smoke store, so
+  // a pass proves the accessibility path itself resolved and invoked.
+  if (process.env.ARISE_WINDOWS_CLICK_CHECK === '1') {
+    const waitMs = ms => new Promise(r => setTimeout(r, ms))
+    const probeRt = new Runtime({ store, emit, win, ask: async () => true, external: async () => {} })
+    let settingsTarget = null
+    try {
+      await probeRt.run('open settings', 'direct', null, null, {
+        intentId: 'click-check:open-settings', intentProvenance: 'user-transcript', sessionId: 'click-check'
+      })
+      for (let i = 0; i < 60; i++) {
+        const t = win.target()
+        if (t && (/^SystemSettings\.exe$/i.test(t.exe || '') ||
+          (/^ApplicationFrameHost\.exe$/i.test(t.exe || '') && t.title === 'Settings'))) { settingsTarget = t; break }
+        await waitMs(150)
+      }
+      if (!settingsTarget) throw Error('temporary Settings window did not appear for the click check')
+      const startedAt = performance.now()
+      const clicked = await probeRt.run('click Home', 'direct', null, null, {
+        intentId: 'click-check:home', intentProvenance: 'user-transcript', sessionId: 'click-check'
+      })
+      const elapsed = Math.round(performance.now() - startedAt)
+      assert.match(clicked, /Click sent\./)
+      console.log('ARISE_CHECK local UIA click harmless window: Settings Home invoked in ' + elapsed + 'ms')
+    } finally {
+      if (settingsTarget) try { await win.closeApp('settings', new AbortController().signal, settingsTarget.handle) } catch {}
+    }
+  }
   if (process.env.GITHUB_ACTIONS === 'true' && !app.isPackaged) await require('../checks/editor')(win, base)
 }
 
@@ -806,10 +946,19 @@ function start() {
     }),
     pdf,
     research: browser(electron),
-    external: url => shell.openExternal(url)
+    external: url => shell.openExternal(url),
+    hooks: {
+      isSpeaking: () => speaking,
+      stopSpeech: () => sendBoth('stopSpeech'),
+      setMicMuted: muted => voice?.setMicMuted(muted)
+    }
   })
   if(!smoke)require('./whisper').warm(prefs())
-  voice = new Voice(store, emit, (q, source, liveSession) => rt.run(q, source, null, liveSession))
+  // Continue a plan interrupted by a crash/restart, if one was persisted.
+  // Fire-and-forget: resumePendingPlans reports honestly and always clears
+  // the pending snapshot, so it cannot loop across restarts.
+  rt.resumePendingPlans?.().catch(() => {})
+  voice = new Voice(store, emit, (q, source, liveSession, options) => rt.run(q, source, null, liveSession, options))
   const def = session.defaultSession
   const allow = (wc, p, d) => wc === home?.webContents && p === 'media' && (!d?.mediaTypes || d.mediaTypes.every(
     t => t === 'audio'))
@@ -926,14 +1075,20 @@ function start() {
     dragPos = null;
     floating()
   })
-  screen.on('display-metrics-changed', () => floating())
+  screen.on('display-metrics-changed', () => {
+    win.invalidateAccessCache?.()
+    floating()
+  })
   powerMonitor.on('lock-screen', () => {
     rt.abort();
     voice.reset();
+    voice.suspendWake('screen locked');
     emit('silence');
     orb.hide()
   })
-  powerMonitor.on('unlock-screen', () => voice.idle(1000))
+  powerMonitor.on('unlock-screen', () => voice.resumeWake('screen unlocked'))
+  powerMonitor.on('suspend', () => voice.suspendWake('system sleep'))
+  powerMonitor.on('resume', () => voice.resumeWake('system resumed'))
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
@@ -946,6 +1101,7 @@ else {
     clearInterval(frontTick);
     rt?.abort();
     voice?.reset();
+    win?.closeAccessWorker?.();
     globalShortcut.unregisterAll()
   })
   app.on('quit', () => store?.close())

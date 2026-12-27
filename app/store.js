@@ -8,14 +8,26 @@ const {
 const {
   normalize
 } = require('./router')
+const {
+  generalize,
+  normalizeWorkflow
+} = require('./workflows')
 const defaults = {
   name: '',
   theme: '#30c6ff',
   mode: 'Professional',
+  // Phase 3 voice defaults: no spoken task-start acknowledgement, no silent
+  // voice switching. Visual (particle) feedback signals activation instead.
+  taskStartAck: false,
+  announceCompletion: true,
+  announceProgress: false,
+  voiceFallback: 'visual',
+  verbosity: 'balanced',
   talk: true,
+  speechMuted: false,
   voice: '',
   rate: 1,
-  wake: false,
+  wake: true,
   microphone: '',
   reviewSpeech: false,
   quickLaunch: true,
@@ -45,6 +57,8 @@ const defaults = {
   liveVoice: 'Kore',
   allowFallback: false,
   learn: true,
+  autoLearn: true,
+  micSensitivity: 1,
   manual: [],
   bindings: {},
   profiles: [],
@@ -162,16 +176,62 @@ class Store {
       .trim() || c.length > 2000)) throw Error('Use 1–20 short instructions.')
     const old = this.skill(key)
     if (old?.approved && !approved) return
-    const n = old && JSON.stringify(old.data) === JSON.stringify(commands) ? old.n + 1 : 1
-    this.db.prepare('INSERT OR REPLACE INTO skills VALUES(?,?,?,?)').run(key, this.encode(commands), n, Number(
-      approved || auto && n >= 2))
+    // Store a parameterised workflow (template + slots), not raw commands.
+    const workflow = generalize(goal, commands)
+    const oldWf = old?.workflow
+    const same = oldWf && JSON.stringify(oldWf.template) === JSON.stringify(workflow.template)
+    const n = same ? old.n + 1 : 1
+    if (oldWf) {
+      workflow.version = same ? oldWf.version : (oldWf.version || 1) + 1
+      if (same) {
+        workflow.failures = oldWf.failures || 0
+        workflow.invalid = !!oldWf.invalid
+        workflow.invalidReason = oldWf.invalidReason || ''
+      }
+    }
+    this.db.prepare('INSERT OR REPLACE INTO skills VALUES(?,?,?,?)').run(key, this.encode(workflow), n, Number(
+      !!(approved || (auto && n >= 2) || old?.approved)))
   }
   skill(name) {
     const row = this.db.prepare('SELECT * FROM skills WHERE name=?').get(normalize(name))
-    return row && {
+    if (!row) return null
+    const workflow = normalizeWorkflow(this.decode(row.data), row.name)
+    return {
       ...row,
-      data: this.decode(row.data)
+      data: workflow,
+      workflow,
+      template: workflow.template
     }
+  }
+  // Record a replay outcome. Two consecutive failures mark the workflow
+  // invalid (detected breakage): it stops matching until it is edited or
+  // relearned successfully. Success resets the strike count.
+  recordSkillOutcome(name, ok, reason = '') {
+    const skill = this.skill(name)
+    if (!skill) return null
+    const wf = { ...skill.workflow }
+    wf.failures = ok ? 0 : (wf.failures || 0) + 1
+    if (ok) {
+      wf.invalid = false
+      wf.invalidReason = ''
+    } else if (wf.failures >= 2) {
+      wf.invalid = true
+      wf.invalidReason = String(reason || 'Repeated verification failures').slice(0, 200)
+    }
+    wf.updatedAt = Date.now()
+    this.db.prepare('UPDATE skills SET data=? WHERE name=?').run(this.encode(wf), normalize(name))
+    return wf
+  }
+  // Edit a workflow's steps: bumps the version, clears failure strikes.
+  updateSkill(name, commands, sourceText) {
+    const skill = this.skill(name)
+    if (!skill) throw Error('No workflow with that name.')
+    if (!Array.isArray(commands) || !commands.length || commands.length > 20) throw Error(
+      'Use 1–20 short instructions.')
+    const wf = generalize(sourceText || skill.workflow.sourceText || name, commands.map(String))
+    wf.version = (skill.workflow.version || 1) + 1
+    this.db.prepare('UPDATE skills SET data=? WHERE name=?').run(this.encode(wf), normalize(name))
+    return this.skill(name)
   }
   skills() {
     return this.db.prepare('SELECT name,n,approved FROM skills WHERE n>=2 OR approved=1 ORDER BY name').all()

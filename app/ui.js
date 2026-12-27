@@ -32,6 +32,7 @@ let data = {},
   partial = '',
   pending = new Set(),
   mic = 'off',
+  wakeState = null,
   speaking = false,
   media, timer, latest = 0,
   fxState = null,
@@ -165,6 +166,27 @@ function theme(config) {
   syncParticleConfigs(s)
 }
 
+function wakeStatusText(snapshot) {
+  const w = snapshot || wakeState || {}
+  switch (w.state) {
+    case 'listening': return w.test ? 'Wake-word test listening — say “ARISE”.' : 'Wake word armed — say “ARISE”.'
+    case 'starting': return 'Wake word starting…'
+    case 'detected': return 'Wake word detected — listening for your instruction.'
+    case 'instruction': return 'Listening for your instruction.'
+    case 'recovering': return 'Wake word recovering — ' + (w.reason || 'restarting the local listener.')
+    case 'unavailable': return 'Wake word unavailable — ' + (w.lastError || w.reason || 'check microphone and speech settings.')
+    case 'disabled': return w.reason ? 'Wake word off — ' + w.reason : 'Wake word off.'
+    default: return s.wake ? 'Wake word starting…' : 'Wake word off.'
+  }
+}
+function updateWakeSurfaces() {
+  const status = $('wakeStatus')
+  if (status) {
+    const w = wakeState || {}
+    const detail = [w.locale ? 'Language ' + w.locale : '', w.input || ''].filter(Boolean).join(' · ')
+    status.textContent = wakeStatusText(w) + (detail ? '  (' + detail + ')' : '')
+  }
+}
 function reflect() {
   document.body.dataset.state = speaking ? 'speak' : !['off', 'wake'].includes(mic) ? 'listen' : pending.size ?
     'busy' : 'idle'
@@ -185,10 +207,12 @@ function reflect() {
   } [mic] || (speaking ? 'Speaking' : pending.size ? 'Working on ' + pending.size + ' task' + (pending.size >
     1 ? 's' : '') + '…' : ''))
   $('privacy').textContent = (s.localOnly ? 'Offline · local providers only' : 'Online · ' + (s.vision ?
-    'screen analysis on request' : 'screen analysis off')) + '   /   ' + (s.wake ? 'Say “ARISE”' : s.shortcut
+    'screen analysis on request' : 'screen analysis off')) + '   /   ' + (s.wake ? (wakeState?.armed ?
+    'Say “ARISE”' : wakeStatusText()) : s.shortcut
     .replaceAll('+', ' + '))
-  $('railInfo').replaceChildren(element('div', mic === 'wake' ? 'Wake word armed' : mic === 'off' ?
-    'Voice on demand' : 'Voice active', 'dot'), element('div', s.modelMode === 'live' ? 'Gemini Live' :
+  updateWakeSurfaces()
+  $('railInfo').replaceChildren(element('div', wakeState?.armed ? 'Wake word armed' : !['off', 'wake'].includes(mic) ?
+    'Voice active' : wakeState && s.wake ? wakeStatusText() : mic === 'off' ? 'Voice on demand' : 'Voice active', 'dot'), element('div', s.modelMode === 'live' ? 'Gemini Live' :
     ['speech','realtime'].includes(s.modelMode)?'Voice · '+s.realtimeModel:'Local · '+(data.recognition||'Windows')))
   $('model').textContent = s.profiles.filter(x=>!x.voiceOnly).find(x => !s.localOnly || /^http:\/\/(127\.0\.0\.1|localhost)/.test(x.url))
     ?.model || 'Local commands'
@@ -275,6 +299,7 @@ async function update(drawAll = false) {
   data = r;
   theme(r.config);
   mic = r.mode;
+  if (r.wake) wakeState = r.wake;
   reflect()
   if (tab === 'chat') chat()
   else if (drawAll || tab === 'tasks') draw()
@@ -320,6 +345,8 @@ function draw() {
     meter.style.width = '100%'
     const feedback = p('Save your settings, then test a phrase. The test never runs a command.')
     feedback.id = 'inputFeedback'
+    const wakeStatus = p(wakeStatusText(data.wake || wakeState))
+    wakeStatus.id = 'wakeStatus'
     async function refreshInputs() {
       const input = fields.microphone.input
       const previous = input.value
@@ -334,22 +361,35 @@ function draw() {
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) refreshInputs().catch(
   () => {})
     page.append(panel(h('Interaction'), box('grid', f('name', 'What should I call you?'), f('mode',
-          'Speaking style', 'select', ['Professional', 'Friendly', 'Concise', 'Detailed', 'Formal']), f(
+          'Personality / speaking style', 'select', ['Professional', 'Neutral', 'Friendly', 'Concise', 'Detailed', 'Formal']), f(
           'modelMode', 'Voice engine', 'select', [
             ['standard', 'Local transcription + chat'], ['realtime','OpenAI-compatible Realtime'],['speech','Local transcription + provider speech'],
             ['live', 'Gemini Live · direct voice']
           ]), f('voice', 'Windows voice', 'select', [
           ['', 'Default English voice'], ...speechSynthesis.getVoices().map(v => v.name)
-        ]), f('rate', 'Speaking speed', 'range', [.6, 1.7, .05]), f('volume', 'Volume', 'range', [0, 1, .05])),
-        f('talk', 'Speak answers and acknowledge tasks', 'checkbox'), f('wake',
+        ]), f('rate', 'Speaking speed', 'range', [.6, 1.7, .05]), f('volume', 'Volume', 'range', [0, 1, .05]),
+          f('micSensitivity', 'Microphone sensitivity (higher = louder voice needed)', 'range', [.5, 2, .1])),
+        f('talk', 'Speak answers aloud', 'checkbox'), f('speechMuted', 'Mute speech only — microphone and tasks keep working', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
-          'Pause after the wake word. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
+          'Say “ARISE” once, optionally with the command in the same breath (“Arise, open Chrome”) — it is never dropped. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
           ),
+        f('taskStartAck', 'Speak a short acknowledgement when a task starts (“On it” — off by default)', 'checkbox'),
+        f('announceCompletion', 'Announce completed actions aloud', 'checkbox'),
+        f('announceProgress', 'Announce progress on long-running tasks', 'checkbox'),
+        f('voiceFallback', 'If the selected voice fails', 'select', [
+          ['visual', 'Show the problem — never switch voice'],
+          ['local', 'Allow Windows voice fallback']
+        ]),
+        f('verbosity', 'Response verbosity', 'select', [
+          ['concise', 'Concise'],
+          ['balanced', 'Balanced'],
+          ['detailed', 'Detailed']
+        ]),
         f('locale', 'Windows speech language', 'select', ['en-US', 'en-IN', 'en-GB', 'en-AU']), f('speechEngine','Command recognition','select',[['auto','Whisper when installed'],['windows','Windows speech'],['custom','Custom Whisper URL']]), f('whisper',
           'Optional local whisper.cpp URL for mixed Telugu / English, e.g. http://127.0.0.1:8080/inference'), f(
           'shortcut', 'Voice shortcut'), p('Ctrl + Alt + A opens ARISE. Ctrl + Alt + Esc stops all actions.')),
-      panel(h('Speech input'),p('Saved command engine · '+(data.recognition||'Windows')+'. A saved Whisper URL takes priority in automatic mode.'), devices, meter, feedback,
+      panel(h('Speech input'),p('Saved command engine · '+(data.recognition||'Windows')+'. A saved Whisper URL takes priority in automatic mode.'), devices, meter, feedback, wakeStatus,
         row(button('Test recognition', async () => {
           if (fields.speechEngine.val !== s.speechEngine || fields.microphone.val !== s.microphone || fields.locale.val !== s.locale || fields.whisper
             .val !== s.whisper)
@@ -357,9 +397,13 @@ function draw() {
           feedback.textContent = 'Opening microphone…'
           await call('testInput')
         }), button('Refresh microphones', refreshInputs), button('Stop test', () => call('stopInput'))),
+        row(button('Test wake word', async () => {
+          feedback.textContent = 'Wake-word test listening — say “ARISE”, optionally followed by a command. Nothing will run.'
+          await call('testWake')
+        }), button('Stop wake test', () => call('stopWakeTest'))),
         f('reviewSpeech', 'Review standard voice commands before running', 'checkbox'),
         p(
-          'The wake word uses the Windows default input. Test recognition uses Windows English or the configured local Whisper server.')
+          'The wake word runs locally and uses the Windows default input device; the microphone selected above is used for commands and Live. “Wake word armed” is shown only while the local listener is actually running. Test recognition uses Windows English or the configured local Whisper server.')
         ),
       panel(h('Appearance'), box('grid', f('theme', 'Accent color', 'color'), f('size', 'Floating entity size', 'range',
         [64, 280, 4])), f('autoHide', 'Hide the floating entity when idle', 'checkbox'), f('reduceMotion',
@@ -390,9 +434,9 @@ function draw() {
             engine: previewEngine,
             getSettings: () => s,
             onMicTest: () => call('testInput'),
-            onSpeechTest: () => media.say('Testing outgoing audio reactivity across frequencies.', {
-              ...s, talk: true, quiet: 0, rate: fields.rate.val, voice: fields.voice.val
-            })
+            onSpeechTest: () => { media.setSpeechSuppressed?.(false); media.say('Testing outgoing audio reactivity across frequencies.', {
+              ...s, talk: true, speechMuted: false, quiet: 0, rate: fields.rate.val, voice: fields.voice.val
+            }) }
           })
           previewSlot.replaceChildren(previewPanel.el)
           previewEngine.start()
@@ -442,17 +486,19 @@ function draw() {
           ['active', 'Target display'],
           ['primary', 'Primary display'], ...(data.displays || [])
         ]), f('history', 'Keep local conversation and task history', 'checkbox'), f('learn',
-          'Learn repeat workflows and suggest new skills', 'checkbox'), f('allowFallback',
+          'Learn repeat workflows and suggest new skills', 'checkbox'), f('autoLearn',
+          'Automatically save successful multi-step tasks as workflows (parameterised for reuse)', 'checkbox'), f('allowFallback',
           'Try other eligible profiles if the selected provider fails', 'checkbox')),
       row(button('Save settings', () => save('save', Object.fromEntries(Object.entries(fields).map(([k, x]) => [
         k, x.val
-      ]))), 'primary'), button('Test speech', () => media.say('I’m ready. What would you like to do?', {
+      ]))), 'primary'), button('Test speech', () => { media.setSpeechSuppressed?.(false); media.say('I’m ready. What would you like to do?', {
         ...s,
         talk: true,
+        speechMuted: false,
         quiet: 0,
         rate: fields.rate.val,
         voice: fields.voice.val
-      })), button('End quiet time', () => save('silence')), button('Quit ARISE', () => call('quit'))))
+      }) }), button('End quiet time', () => save('silence')), button('Quit ARISE', () => call('quit'))))
   }
   if (tab === 'models') {
     intro('AI connections',
@@ -553,7 +599,7 @@ function draw() {
         voiceOnly:only.val,vision: vision.val,
         keys: keys.val
       }), 'primary')),
-      panel(h('Compatible voice · Realtime or speech'),p('Save an NVIDIA or Custom profile above. Choose a Realtime model with audio and function calls, or a speech model supporting /audio/speech with WAV output. The catalog includes text and speech-only models too. Enter a provider voice ID or use a suggested voice.'),connection.el,audio.el,speaker.el,names,button('Save voice configuration',()=>save('save',{realtimeProfile:connection.val,realtimeModel:audioModel.val,realtimeVoice:speaker.val}),'primary'),p('Under Settings → Voice engine, Realtime sends microphone audio. Provider speech sends answer text, including any screen answers, to this profile and falls back to Windows speech on failure. Both use the first key.')),
+      panel(h('Compatible voice · Realtime or speech'),p('Save an NVIDIA or Custom profile above. Choose a Realtime model with audio and function calls, or a speech model supporting /audio/speech with WAV output. The catalog includes text and speech-only models too. Enter a provider voice ID or use a suggested voice.'),connection.el,audio.el,speaker.el,names,button('Save voice configuration',()=>save('save',{realtimeProfile:connection.val,realtimeModel:audioModel.val,realtimeVoice:speaker.val}),'primary'),p('Under Settings → Voice engine, Realtime sends microphone audio. Provider speech sends answer text, including any screen answers, to this profile. If it fails, ARISE never switches voice silently: it shows the problem, unless you enable Windows voice fallback under Settings → Interaction. Both use the first key.')),
       panel(h('Gemini Live'), p(
         'Select Gemini Live under Settings to use native streaming speech. Online providers may charge for usage.'
       ), liveKey.el, google.el,liveVoice.el, row(button('Save Live configuration',
@@ -620,15 +666,18 @@ function draw() {
       p(
         'Use {{input}} as a search topic or inside document text. Use {{result}} to insert the previous result. Say “run skill NAME with TOPIC”.'
         ),
-      arg.el, ...data.skills.map(x => item(x.name, x.data.join(' → '), button(x.approved ? 'Run' : 'Approve',
-        () => x.approved ? submit('run skill ' + x.name + (x.data.some(c => c.includes('{{input}}')) &&
-          arg.val ? ' with ' + arg.val : '')) : save('skill', {
-          name: x.name,
-          steps: x.data
-        })), button('Edit', () => {
-        name.input.value = x.name;
-        steps.input.value = x.data.join('\n')
-      }), button('Remove', () => save('dropSkill', x.name), 'warn')))))
+      arg.el, ...data.skills.map(x => {
+        const tpl = x.template || x.data || []
+        return item(x.name + (x.workflow?.invalid ? ' (invalid — edit to repair)' : ''), tpl.join(' → '), button(x.approved ? 'Run' : 'Approve',
+          () => x.approved ? submit('run skill ' + x.name + (tpl.some(c => c.includes('{{input}}') || /\{\{p\d+\}\}/.test(c)) &&
+            arg.val ? ' with ' + arg.val : '')) : save('skill', {
+            name: x.name,
+            steps: tpl
+          })), button('Edit', () => {
+          name.input.value = x.name;
+          steps.input.value = tpl.join('\n')
+        }), button('Remove', () => save('dropSkill', x.name), 'warn'))
+      })))
     const scope = field('Application', 'select', 'general', Object.keys(data.groups).map(x => [x, data.labels[
         x] || x[0].toUpperCase() + x.slice(1)])),
       phrase = field('Spoken command'),
@@ -670,7 +719,10 @@ function submit(t) {
   navigate('chat');
   $('input').value = '';
   $('input').style.height = ''
-  call('command', t)
+  // One id per submitted command: retransmits/double-submits of this exact
+  // submission are deduped in the runtime; a fresh submit is a new command.
+  const id = window.crypto?.randomUUID ? crypto.randomUUID() : 'req-' + Date.now() + '-' + Math.random()
+  call('command', { text: t, id })
 }
 
 async function initialize() {
@@ -804,7 +856,9 @@ async function initialize() {
     const meter = $('inputLevel');
     if (meter) meter.value = level
   }, fxAudio, pkt => window.arise.sendFx?.('audioFx', pkt))
-  let lastAudio=0,acknowledging=false
+  if (navigator.mediaDevices?.addEventListener)
+    navigator.mediaDevices.addEventListener('devicechange', () => call('deviceChange').catch(() => {}))
+  let lastAudio=0,acknowledging=false,ackGuard=null
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
     const b = button(tabs[key], () => navigate(key), 'nav', key);
@@ -878,30 +932,41 @@ async function initialize() {
         fxState?.applyEvent('mic', { mode: v })
         reflect();
         break
+      case 'wakeState':
+        wakeState = v;
+        updateWakeSurfaces();
+        reflect();
+        break
+      case 'wakeTest':
+        if ($('inputFeedback')) $('inputFeedback').textContent = v.detected ?
+          'Wake word detected.' + (v.trailing ? ' Trailing command preserved: “' + v.trailing + '” — nothing was run.' : '') :
+          'Heard: ' + (v.text || '') + (Number.isFinite(v.confidence) ? ' (' + Math.round(v.confidence * 100) + '%)' : '');
+        break
       case 'elapsed':
         $('latency').textContent = v.ms < 1000 ? v.ms + ' ms' : (v.ms / 1000).toFixed(1) + ' s';
         break
       case 'begin':
         pending.add(v.id);
+        // Phase 3: no generic spoken acknowledgement by default. The particle
+        // entity signals activation visually; speech happens only when the
+        // user explicitly enabled taskStartAck (see app/ack.js).
         if(v.liveTask&&mic==='live'&&pending.size===1){
           const before=lastAudio
-          setTimeout(()=>{
-            if(pending.has(v.id)&&mic==='live'&&!speaking&&lastAudio===before&&s.talk&&s.quiet<Date.now()&&s.mode!=='Concise'){
+          // Guarded delay: completion, cancellation, a spoken answer, or a
+          // newer task invalidates the pending ack so it can never fire late.
+          (ackGuard ||= window.AriseAck.createDelayedAckGuard()).schedule(1300, ()=>{
+            if(pending.has(v.id)&&mic==='live'&&lastAudio===before&&window.AriseAck?.shouldAckOnStart(s,{speaking})){
               acknowledging=true
-              media.say('On it.',{...s,modelMode:'standard'})
+              media.say(window.AriseAck.ackPhrase(s),{...s,modelMode:'standard'})
             }
-          },1300)
+          })
         }
         partial = ''
-        if (v.ack && mic !== 'live' && s.mode !== 'Concise' && s.talk && !speaking) media.say(({
-          Friendly: 'On it!',
-          Formal: 'Certainly.',
-          Detailed: 'I’ll check that now.',
-          Professional: 'On it.'
-        })[s.mode] || 'On it.', {...s,modelMode:'standard'})
+        if (v.ack && mic !== 'live' && window.AriseAck?.shouldAckOnStart(s, {speaking})) media.say(window.AriseAck.ackPhrase(s), {...s,modelMode:'standard'})
         reflect();
         break
       case 'end':
+        ackGuard?.invalidate(); // task finished: a delayed ack must not fire now
         stream.drop(v.id);
         pending.delete(v.id);
         partial = '';
@@ -913,8 +978,12 @@ async function initialize() {
         if (tab === 'chat') chat();
         break
       case 'answer':
+        ackGuard?.invalidate(); // result arrived: acknowledging now would be late noise
         partial = '';
-        if (!v.live && mic !== 'live') stream.update(v.id, v.text, true);
+        if (!v.live && mic !== 'live' && window.AriseAck?.shouldAnnounceCompletion(s, { completionOnly: v.completionOnly }) !== false) stream.update(v.id, v.text, true);
+        break
+      case 'announcement':
+        if (mic !== 'live' && s.announceProgress && s.talk && s.quiet < Date.now() && !speaking) media.say(v.text, s)
         break
       case 'localAnswer':
         media.say(v, s)
@@ -929,9 +998,20 @@ async function initialize() {
       case 'tab':
         navigate(v);
         break
+      case 'stopSpeech':
+        // Hard stop: clear current audio and suppress late audio until the
+        // next spoken turn (capture re-enables it in the media layer).
+        ackGuard?.invalidate();
+        acknowledging=false;lastAudio++;media.setSpeechSuppressed?.(true);
+        fxState?.applyEvent('stop')
+        break
+      case 'clarify':
+        notice(typeof v === 'string' ? v : v?.text || 'Should I cancel the running task or just stay quiet?')
+        break
       case 'stop':
       case 'silence':
       case 'audioInterrupt':
+        ackGuard?.invalidate(); // cancelled/interrupted: no delayed ack may fire
         acknowledging=false;lastAudio++;media.clear();
         fxState?.applyEvent(key === 'audioInterrupt' ? 'interrupted' : 'stop')
         break
@@ -944,6 +1024,7 @@ async function initialize() {
         media.output(v, s);
         break
       case 'audioStop':
+        ackGuard?.invalidate();
         media.stop();
         break
     }

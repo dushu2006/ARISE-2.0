@@ -20,6 +20,251 @@ function Invoke-One($control){
  if (!$control.Current.IsEnabled){throw 'The control is disabled.'}
  $control.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
+if ($q.op -eq 'click'){
+  # Local fast path for one click: resolve the control, re-resolve it by
+  # identity, verify the target window is still foreground, then invoke
+  # through accessibility when a pattern exists. Everything happens in
+  # this one process invocation so no second lookup (or fixed pause) can
+  # make the target stale between resolution and dispatch.
+  $code=@'
+[DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v);
+[DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr h, uint flags);
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+'@
+  Add-Type -MemberDefinition $code -Name WinApi -Namespace AriseUiaClick -ErrorAction SilentlyContinue
+  try { if (![AriseUiaClick.WinApi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][AriseUiaClick.WinApi]::SetProcessDPIAware() } } catch { try { [void][AriseUiaClick.WinApi]::SetProcessDPIAware() } catch {} }
+  function Norm([string]$s){
+   if(!$s){return ''}
+   (($s -replace '&(?=[A-Za-z0-9])','') -replace "[\u2018\u2019]","'" -replace "[\u201C\u201D]",'"' -replace '\s+',' ').Trim()
+  }
+  function Is-Interactive($el){
+   $el.Current.ControlType.ProgrammaticName -match 'Button|MenuItem|ListItem|TabItem|Hyperlink|CheckBox|RadioButton|ComboBox|TreeItem|SplitButton|Edit'
+  }
+  function Is-Clickable($el){
+   $el.Current.ControlType.ProgrammaticName -match 'Button|MenuItem|ListItem|TabItem|Hyperlink|CheckBox|RadioButton|SplitButton'
+  }
+  function Get-Center($el){
+   try {
+     $pt=$el.GetClickablePoint()
+     if ($pt.X -ne 0 -or $pt.Y -ne 0){return $pt}
+   } catch {}
+   $r=$el.Current.BoundingRectangle
+   if ([double]::IsInfinity($r.X) -or [double]::IsInfinity($r.Y) -or $r.Width -lt 2 -or $r.Height -lt 2){return $null}
+   [System.Windows.Point]::new($r.X + ($r.Width / 2.0), $r.Y + ($r.Height / 2.0))
+  }
+  function Describe-Target($el,$pt){
+   $rect=$el.Current.BoundingRectangle
+   $rid=@()
+   try { $rid=@($el.GetRuntimeId() | ForEach-Object {[long]$_}) } catch {}
+   [pscustomobject]@{
+     name=[string]$el.Current.Name
+     normalizedName=(Norm $el.Current.Name)
+     controlType=$el.Current.ControlType.ProgrammaticName
+     runtimeId=$rid
+     rect=@{x=[double]$rect.X;y=[double]$rect.Y;width=[double]$rect.Width;height=[double]$rect.Height}
+     center=@{x=[double]$pt.X;y=[double]$pt.Y}
+     processId=[int]$el.Current.ProcessId
+     nativeHandle=[long]$el.Current.NativeWindowHandle
+     enabled=[bool]$el.Current.IsEnabled
+     offscreen=[bool]$el.Current.IsOffscreen
+   }
+  }
+  function Same-RuntimeId($a,$b){
+   if(!$a -or !$b -or @($a).Count -eq 0 -or @($b).Count -eq 0){return $false}
+   return ((@($a) -join ',') -eq (@($b) -join ','))
+  }
+  function Dedupe-Candidates($pool){
+   $dedup=New-Object 'System.Collections.Generic.List[object]'
+   foreach($item in @($pool)){
+    $pt=Get-Center $item
+    if(!$pt){continue}
+    $dup=$false
+    for($i=0;$i -lt $dedup.Count;$i++){
+     if([Math]::Abs($dedup[$i].pt.X - $pt.X) -le 12 -and [Math]::Abs($dedup[$i].pt.Y - $pt.Y) -le 12){
+      $dup=$true
+      if((Is-Interactive $item) -and !(Is-Interactive $dedup[$i].el)){$dedup[$i]=[pscustomobject]@{el=$item;pt=$pt}}
+      break
+     }
+    }
+    if(!$dup){$dedup.Add([pscustomobject]@{el=$item;pt=$pt})}
+   }
+   return $dedup.ToArray()
+  }
+  function Visible-Controls($root){
+   @(Snapshot $root | Where-Object {
+    !$_.Current.IsOffscreen -and $_.Current.IsEnabled -and !$_.Current.IsPassword -and $_.Current.Name -and
+    $_.Current.BoundingRectangle.Width -ge 2 -and $_.Current.BoundingRectangle.Height -ge 2
+   })
+  }
+  function Find-ByLabel($root,$label){
+   $visible=Visible-Controls $root
+   $target=Norm ([string]$label)
+   $exactClick=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target -and (Is-Clickable $_)})
+   $exactInt=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target -and (Is-Interactive $_)})
+   $exactAny=@($visible|Where-Object {(Norm $_.Current.Name) -eq $target})
+   $esc=[regex]::Escape($target)
+   $prefixClick=@($visible|Where-Object {(Is-Clickable $_) -and ((Norm $_.Current.Name) -match ('^' + $esc + '(?:\s|$|[·,:\(\-])') -or (@($_.Current.Name -split "[\r\n]+"|ForEach-Object{Norm $_}) -contains $target))})
+   $prefixInt=@($visible|Where-Object {(Is-Interactive $_) -and ((Norm $_.Current.Name) -match ('^' + $esc + '(?:\s|$|[·,:\(\-])') -or (@($_.Current.Name -split "[\r\n]+"|ForEach-Object{Norm $_}) -contains $target))})
+   $wordClick=@($visible|Where-Object {(Is-Clickable $_) -and (Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+   $wordInt=@($visible|Where-Object {(Is-Interactive $_) -and (Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+   $wordAny=@($visible|Where-Object {(Norm $_.Current.Name) -match ('\b' + $esc + '\b')})
+   $pool=@()
+   foreach($tier in @($exactClick,$exactInt,$exactAny,$prefixClick,$prefixInt,$wordClick,$wordInt,$wordAny)){
+    if(@($tier).Count -gt 0){$pool=$tier;break}
+   }
+   $dedup=@(Dedupe-Candidates $pool)
+   if($dedup.Count -eq 0){throw 'No visible control with that label.'}
+   if($dedup.Count -gt 1){throw 'Multiple visible controls match that label. Be more specific.'}
+   return [pscustomobject]@{el=$dedup[0].el;pt=$dedup[0].pt;count=1}
+  }
+  function Find-ByOrdinal($root,$ordinal,$noun){
+   $visible=Visible-Controls $root
+   $typePattern=switch ([string]$noun) {
+    'button' { 'Button|SplitButton' }
+    'tab' { 'TabItem' }
+    'link' { 'Hyperlink' }
+    default { 'Hyperlink|ListItem|TreeItem|MenuItem|TabItem' }
+   }
+   $pool=@($visible|Where-Object {(Is-Clickable $_) -and $_.Current.ControlType.ProgrammaticName -match $typePattern})
+   if($pool.Count -eq 0 -and @('result','item','entry','option','control','element') -contains ([string]$noun)){
+    $pool=@($visible|Where-Object {(Is-Interactive $_) -and $_.Current.Name -notin @('Minimize','Maximize','Close')})
+   }
+   $items=@(Dedupe-Candidates $pool) | Sort-Object @{Expression={$_.pt.Y}}, @{Expression={$_.pt.X}}
+   if($items.Count -eq 0){throw 'No visible controls to choose from. Nothing was clicked.'}
+   $index=if($ordinal -lt 0){$items.Count - 1}else{[int]$ordinal - 1}
+   if($index -lt 0 -or $index -ge $items.Count){throw ('Fewer than ' + [Math]::Abs($ordinal) + ' matching controls are visible. Nothing was clicked.')}
+   return [pscustomobject]@{el=$items[$index].el;pt=$items[$index].pt;count=$items.Count}
+  }
+  $root=$null
+  $candidate=$null
+  $pt=$null
+  $candidateCount=1
+  $rootRect=$null
+  if($q.handle){
+   try { $root=$AE::FromHandle([IntPtr]([long]$q.handle)) } catch {}
+   if(!$root -or ($q.pid -and $root.Current.ProcessId -ne $q.pid)){throw 'Target window changed.'}
+   $rr=$root.Current.BoundingRectangle
+   $rootRect=@{x=[double]$rr.X;y=[double]$rr.Y;width=[double]$rr.Width;height=[double]$rr.Height}
+  }
+  if($q.mode -eq 'point'){
+   $pt=[System.Windows.Point]::new([double]$q.x,[double]$q.y)
+   $hit=$null
+   try { $hit=$AE::FromPoint($pt) } catch {}
+   if($q.pid -and $hit -and $hit.Current.ProcessId -ne $q.pid){
+    $hitRoot=[IntPtr]::Zero
+    $targetRoot=[IntPtr]::Zero
+    try { $hitRoot=[AriseUiaClick.WinApi]::GetAncestor([IntPtr]([long]$hit.Current.NativeWindowHandle),2) } catch {}
+    try { $targetRoot=[AriseUiaClick.WinApi]::GetAncestor([IntPtr]([long]$q.handle),2) } catch {}
+    if($hitRoot -ne $targetRoot){throw 'The pointer is over a different window. Nothing was clicked.'}
+   }
+   $cur=$hit
+   while($cur){
+    if(Is-Interactive $cur){$candidate=$cur;break}
+    if($root -and $cur.Current.NativeWindowHandle -eq $root.Current.NativeWindowHandle){break}
+    try { $cur=$cur.GetParent() } catch { break }
+   }
+   if(!$candidate){$candidate=$hit}
+   if(!$candidate){throw 'No accessibility element is under the pointer.'}
+  } elseif($q.ordinal){
+   $resolved=Find-ByOrdinal $root ([int]$q.ordinal) ([string]$q.noun)
+   $candidate=$resolved.el;$candidateCount=$resolved.count
+   # Re-resolve the same element by runtime id in a fresh snapshot before
+   # dispatching: a moved control is clicked at its new centre, a rebuilt
+   # or vanished one stops the click instead of using stale coordinates.
+   $before=Describe-Target $candidate (Get-Center $candidate)
+   $fresh=$null
+   foreach($el in @(Snapshot $root)){
+    try {
+      $rid=@($el.GetRuntimeId())
+      if(Same-RuntimeId $rid $before.runtimeId){$fresh=$el;break}
+    } catch {}
+   }
+   if(!$fresh){throw 'The target changed before the click, so nothing was clicked.'}
+   $freshPt=Get-Center $fresh
+   if(!$freshPt){throw 'The target changed before the click, so nothing was clicked.'}
+   $after=Describe-Target $fresh $freshPt
+   if($after.normalizedName -ne $before.normalizedName -or $after.controlType -ne $before.controlType){throw 'The target changed before the click, so nothing was clicked.'}
+   $candidate=$fresh;$pt=$freshPt
+  } else {
+   $resolved=Find-ByLabel $root ([string]$q.label)
+   $candidate=$resolved.el;$candidateCount=$resolved.count
+   $before=Describe-Target $candidate (Get-Center $candidate)
+   $fresh=$null
+   foreach($el in @(Snapshot $root)){
+    try {
+      $rid=@($el.GetRuntimeId())
+      if(Same-RuntimeId $rid $before.runtimeId){$fresh=$el;break}
+    } catch {}
+   }
+   if(!$fresh){throw 'The target changed before the click, so nothing was clicked.'}
+   $freshPt=Get-Center $fresh
+   if(!$freshPt){throw 'The target changed before the click, so nothing was clicked.'}
+   $after=Describe-Target $fresh $freshPt
+   if($after.normalizedName -ne $before.normalizedName -or $after.controlType -ne $before.controlType){throw 'The target changed before the click, so nothing was clicked.'}
+   $candidate=$fresh;$pt=$freshPt
+  }
+  if(!$pt){$pt=Get-Center $candidate}
+  if(!$pt){throw 'The target has no clickable point.'}
+  $control=$null
+  try { $control=Describe-Target $candidate $pt } catch {}
+  if($q.invoke){
+   $fg=[IntPtr]::Zero
+   try { $fg=[AriseUiaClick.WinApi]::GetForegroundWindow() } catch {}
+   $fgRoot=[IntPtr]::Zero
+   $targetRoot=[IntPtr]::Zero
+   try { $fgRoot=[AriseUiaClick.WinApi]::GetAncestor($fg,2) } catch {}
+   try { $targetRoot=[AriseUiaClick.WinApi]::GetAncestor([IntPtr]([long]$q.handle),2) } catch {}
+   if($fg -ne [IntPtr]([long]$q.handle) -and $fgRoot -ne $targetRoot){throw 'Target window is no longer foreground. Nothing was clicked.'}
+  }
+  $invoked=$false
+  $method='mouse'
+  $uncertain=$null
+  if($q.invoke){
+   $pattern=$null
+   $ok=$false
+   try { $ok=$candidate.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern) } catch { $ok=$false }
+   if($ok -and $pattern){
+    [Console]::Error.WriteLine('ARISE_UIA_INVOKING')
+    try { $pattern.Invoke(); $invoked=$true; $method='uia-invoke' } catch { $uncertain=$_.Exception.Message }
+   }
+   if(!$invoked -and !$uncertain){
+    $pattern=$null;$ok=$false
+    try { $ok=$candidate.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern) } catch { $ok=$false }
+    if($ok -and $pattern){
+     [Console]::Error.WriteLine('ARISE_UIA_INVOKING')
+     try { $pattern.Select(); $invoked=$true; $method='uia-select' } catch { $uncertain=$_.Exception.Message }
+    }
+   }
+   if(!$invoked -and !$uncertain){
+    $pattern=$null;$ok=$false
+    try { $ok=$candidate.TryGetCurrentPattern([Windows.Automation.TogglePattern]::Pattern,[ref]$pattern) } catch { $ok=$false }
+    if($ok -and $pattern){
+     [Console]::Error.WriteLine('ARISE_UIA_INVOKING')
+     try { $pattern.Toggle(); $invoked=$true; $method='uia-toggle' } catch { $uncertain=$_.Exception.Message }
+    }
+   }
+  }
+  $windowClosed=$false
+  if($invoked){
+   try {
+     $nowRoot=$AE::FromHandle([IntPtr]([long]$q.handle))
+     if(!$nowRoot -or ($q.pid -and $nowRoot.Current.ProcessId -ne $q.pid)){$windowClosed=$true}
+   } catch { $windowClosed=$true }
+  }
+  @{
+    invoked=$invoked
+    uncertain=[bool]$uncertain
+    error=$uncertain
+    method=$method
+    point=@{x=[double]$pt.X;y=[double]$pt.Y}
+    control=$control
+    window=@{handle=[long]$q.handle;pid=[int]$q.pid;rect=$rootRect}
+    windowClosed=$windowClosed
+    candidateCount=$candidateCount
+  }|ConvertTo-Json -Compress -Depth 6
+  return
+}
 if ($q.op -eq 'whatsapp'){
  $running=@(Get-Process -Name WhatsApp -ErrorAction SilentlyContinue | Where-Object {$_.MainWindowHandle -ne 0})
  if (!$running.Count) {
