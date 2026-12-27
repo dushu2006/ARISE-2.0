@@ -94,3 +94,22 @@ the selected voice. Voice control split into speech mute / unmute,
 stop-speaking, microphone mute, cancel-task, cancel-all and contextual
 bare stop with visual clarification. Suite: 258/258 simulated tier;
 Windows gates BLOCKED=20 off-Windows. See `docs/WINDOWS_FIX_REPORT.md`.
+
+## Pass-5 addendum (2026-12-27, repeated Alt+F4 migration)
+
+Root cause: ownership was keyed by provider toolCallId and Live dedupe was
+cleared on every turnComplete, so model-generated repeats after a result
+executed again and re-snapshotted whatever window was then foreground
+(Paint -> Chrome -> Explorer). Fix: one execution budget per proven user
+intent in the Live/Realtime transports (survives turns/results/cancel/
+reconnect), intent-first ledger keys with id aliases, Runtime one-task-per-
+intent plus one-shot side-effect claims (consumed before dispatch, no
+alternative-strategy re-dispatch), a tool-only cross-session replay guard,
+per-action authorisation for destructive chords, and target-identity
+re-verification immediately before shortcuts/clicks. Self-trigger guards:
+Live echo suppression while speaking and standard-voice assistant-output
+fingerprints. Evidence: before 5 executions/1 intent, after 1 execution
+with all call ids answered; suite 271/271 simulated. Opt-in harmless-
+window check (`ARISE_WINDOWS_REPLAY_CHECK=1`) in the Windows verifier is
+BLOCKED until run interactively on the laptop. See
+`docs/REPLAY_FIX_REPORT.md`.

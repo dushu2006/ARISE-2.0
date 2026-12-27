@@ -60,7 +60,10 @@ const {
   createWatcher
 } = require('./watchers')
 const {
-  ExecutionLedger
+  ExecutionLedger,
+  effectSignatureFor,
+  targetIdentity,
+  CONSEQUENTIAL_ACTIONS
 } = require('./requests')
 const {
   forAction: capabilityFor,
@@ -156,6 +159,13 @@ class Runtime {
     // Execution ownership: identical logical requests (same tool call,
     // utterance, submitted command, or same-turn Live repeat) execute once.
     this.ledger = this.ledger || new ExecutionLedger()
+    // One-shot side-effect claims (keys/click/type/close/message/screenshot),
+    // keyed by proven user intent + canonical effect. A claim is consumed
+    // before dispatch and settled with the single outcome, so neither a
+    // later provider turn nor a plan alternative can re-dispatch it.
+    this.effectClaims = new Map()
+    this.recentModelEffects = new Map()
+    this.intentExecutions = new Map()
     this.hooks = this.hooks || {}
     this._pendingClarify = null
     this.perf = new Perf()
@@ -185,6 +195,80 @@ class Runtime {
       this.liveActionSessions.set(liveSession, session)
     }
     return session
+  }
+  _pruneEffects() {
+    const now = Date.now()
+    for (const [k, e] of this.effectClaims || [])
+      if (e.state !== 'running' && now - e.settledAt > 600000) this.effectClaims.delete(k)
+    for (const [k, e] of this.recentModelEffects || [])
+      if (now - e.at > 600000) this.recentModelEffects.delete(k)
+  }
+  _effectScope(j, step) {
+    const sig = effectSignatureFor(step.action, step.value)
+    const tr = j.trace || {}
+    let scopeKey
+    if (tr.intentId) scopeKey = 'intent:' + tr.intentId + ':' + sig
+    else if (tr.utteranceId) scopeKey = 'utterance:' + tr.utteranceId + ':' + sig + ':' + targetIdentity(j.target)
+    else if (tr.requestId) scopeKey = 'request:' + tr.requestId + ':' + sig + ':' + targetIdentity(j.target)
+    else scopeKey = 'job:' + j.id + ':' + sig + ':' + targetIdentity(j.target)
+    return { sig, scopeKey }
+  }
+  claimEffect(j, step) {
+    if (!CONSEQUENTIAL_ACTIONS.has(step.action)) return null
+    this.effectClaims ||= new Map()
+    this.recentModelEffects ||= new Map()
+    this._pruneEffects()
+    const { sig, scopeKey } = this._effectScope(j, step)
+    const existing = this.effectClaims.get(scopeKey)
+    if (existing) {
+      this.emit('trace', {
+        at: Date.now(), stage: 'sideEffect.duplicate', ...(j.trace || {}), taskId: j.id,
+        effect: sig, scopeKey, duplicate: true, outcome: existing.state
+      })
+      return { duplicate: true, entry: existing, sig, scopeKey }
+    }
+    if (j.trace?.intentProvenance === 'tool-only') {
+      // Any recent model-originated consequential action blocks a fresh
+      // tool-only intent — a reconnect replay may carry a different action
+      // phrasing, not just a different call id for the same action.
+      const recent = [...this.recentModelEffects.values()]
+        .find(e => Date.now() - e.at < 600000 && e.intentId !== j.trace.intentId)
+      if (recent) {
+        this.emit('trace', {
+          at: Date.now(), stage: 'sideEffect.recentModelDuplicate', ...(j.trace || {}), taskId: j.id,
+          effect: sig, scopeKey, duplicate: true, outcome: recent.state
+        })
+        return { duplicate: true, entry: recent, sig, scopeKey, crossIntent: true }
+      }
+    }
+    let resolve
+    const promise = new Promise(r => { resolve = r })
+    const entry = {
+      key: scopeKey, sig, action: step.action, state: 'running', result: null,
+      promise, resolve, at: Date.now(), settledAt: null,
+      intentId: j.trace?.intentId || null,
+      provenance: j.trace?.intentProvenance || null,
+      target: targetIdentity(j.target)
+    }
+    this.effectClaims.set(scopeKey, entry)
+    if (entry.provenance === 'tool-only') this.recentModelEffects.set(sig, entry)
+    step.effectScopeKey = scopeKey
+    step.authorizedTarget = j.target
+    this.emit('trace', {
+      at: Date.now(), stage: 'sideEffect.claimed', ...(j.trace || {}), taskId: j.id,
+      effect: sig, scopeKey, target: entry.target
+    })
+    return { duplicate: false, entry, sig, scopeKey }
+  }
+  settleEffect(claim, result, cancelled = false) {
+    if (!claim || claim.duplicate) return false
+    const entry = claim.entry
+    if (!entry || entry.state !== 'running') return false
+    entry.state = cancelled ? 'cancelled' : 'completed'
+    entry.result = String(result)
+    entry.settledAt = Date.now()
+    entry.resolve(entry.result)
+    return true
   }
   abort(id) {
     for (const [k, j] of this.jobs)
@@ -325,17 +409,57 @@ class Runtime {
   // outcome of the single execution instead of running again. Intentional
   // repeats carry fresh ids and execute normally.
   async run(raw, source = 'direct', savedTarget = null, liveSession = null, options = {}) {
-    const key = this.ledger?.keyFor({ ...options, text: raw })
+    // One logical task per proven user intent, enforced here as well as in
+    // the Live/Realtime transports: a second run() carrying the same
+    // intentId — any provider call id, any phrasing, any later turn —
+    // returns the single recorded outcome and never starts a new job.
+    const intentId = options.intentId || null
+    if (!intentId) return this._runClaimed(raw, source, savedTarget, liveSession, options)
+    this.intentExecutions ||= new Map()
+    const now = Date.now()
+    for (const [k, e] of this.intentExecutions)
+      if (e.settledAt && now - e.settledAt > 600000) this.intentExecutions.delete(k)
+    while (this.intentExecutions.size > 1000) {
+      const oldest = [...this.intentExecutions].find(([, e]) => e.settledAt)
+      if (!oldest) break
+      this.intentExecutions.delete(oldest[0])
+    }
+    const prior = this.intentExecutions.get(intentId)
+    if (prior) {
+      this.emit('trace', { at: now, stage: 'runtime.intentDuplicate', intentId, source, duplicate: true, outcome: prior.settledAt ? 'completed' : 'running' })
+      return prior.promise
+    }
+    let resolveIntent
+    const promise = new Promise(r => { resolveIntent = r })
+    const entry = { promise, resolve: resolveIntent, at: now, settledAt: null }
+    this.intentExecutions.set(intentId, entry)
+    try {
+      const result = await this._runClaimed(raw, source, savedTarget, liveSession, options)
+      entry.settledAt = Date.now()
+      entry.resolve(String(result))
+      return result
+    } catch (e) {
+      const message = String(e?.message || e).slice(0, 500)
+      entry.settledAt = Date.now()
+      entry.resolve(message)
+      return message
+    }
+  }
+  async _runClaimed(raw, source = 'direct', savedTarget = null, liveSession = null, options = {}) {
+    const keys = this.ledger?.keysFor({ ...options, text: raw }) || []
+    const key = keys[0]
     if (!key) return this._runOnce(raw, source, savedTarget, liveSession, options)
     const { duplicate, entry } = this.ledger.claim(key, {
       source,
       sessionId: options.sessionId || null,
       utteranceId: options.utteranceId || null,
+      intentId: options.intentId || null,
+      intentProvenance: options.intentProvenance || null,
       toolCallId: options.toolCallId || null,
       turnId: options.turnId || null
-    })
+    }, keys.slice(1))
     if (duplicate) {
-      this.emit('trace', { ...entry.meta, key, taskId: null, attempt: entry.attempts, duplicate: true, outcome: entry.state })
+      this.emit('trace', { at: Date.now(), stage: 'runtime.duplicate', ...entry.meta, key, taskId: null, attempt: entry.attempts, duplicate: true, outcome: entry.state })
       return entry.promise
     }
     try {
@@ -472,6 +596,9 @@ class Runtime {
         sessionId: options.sessionId || null,
         utteranceId: options.utteranceId || null,
         toolCallId: options.toolCallId || null,
+        intentId: options.intentId || null,
+        requestId: options.requestId || null,
+        intentProvenance: options.intentProvenance || null,
         turnId: options.turnId || null,
         source,
         attempt: 1
@@ -730,6 +857,11 @@ class Runtime {
         if (strategy && strategy !== 'primary' &&
           ((step.action === 'window' && step.value?.op === 'close') || step.action === 'close-app'))
           throw Error('Refusing an automatic fallback for closing. Nothing else was closed.')
+        // One-shot desktop actions are never re-dispatched under an
+        // alternative strategy: if the primary attempt may have landed,
+        // repeating it could hit a different window or control.
+        if (strategy && strategy !== 'primary' && CONSEQUENTIAL_ACTIONS.has(step.action))
+          throw Error('Refusing an automatic alternative for a one-shot desktop action. It was not repeated.')
         this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110),
           (i + 1) / commands.length)
         if (strategy === 'external-open') {
@@ -798,7 +930,7 @@ class Runtime {
         'The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
     const results = []
     const webActions = new Set(['search', 'site', 'chromeSite', 'chromeSearch', 'video'])
-    const idempotentActions = new Set(['message', 'timer', 'note', 'document', 'pdf', 'spreadsheet'])
+    const idempotentActions = new Set(['timer', 'note', 'document', 'pdf', 'spreadsheet'])
     // Build the structured execution graph: dependencies exist only where a
     // step genuinely needs an earlier outcome ({{result}} chaining, a fresh
     // target after open, or browser activation). Independent observer steps
@@ -823,7 +955,8 @@ class Runtime {
         backgroundCapable: isBackgroundCapable(step.action),
         expected: cap?.expectedEffects?.[0] || null,
         idempotencyKey: idempotentActions.has(step.action) ?
-          step.action + ':' + command.trim().toLowerCase() : null,
+          step.action + ':' + command.trim().toLowerCase() :
+          CONSEQUENTIAL_ACTIONS.has(step.action) ? effectSignatureFor(step.action, step.value) : null,
         alternatives: [...new Set([...(webActions.has(step.action) ? ['external-open'] : []),
           ...alternativesFor(step.action)])]
       }
@@ -925,6 +1058,19 @@ class Runtime {
     })
   }
   async perform(j, step, mode) {
+    const claim = this.claimEffect(j, step)
+    if (claim?.duplicate) return claim.entry.promise
+    if (!claim) return this._performOnce(j, step, mode)
+    try {
+      const result = await this._performOnce(j, step, mode)
+      this.settleEffect(claim, result, /^Stopped\./.test(String(result)))
+      return result
+    } catch (e) {
+      this.settleEffect(claim, String(e?.message || e), !!j.signal?.aborted)
+      throw e
+    }
+  }
+  async _performOnce(j, step, mode) {
     this.perf?.stage(j.id, 'planned') // first dispatch: plan became action
     await this.gate(j)
     const {
@@ -946,7 +1092,12 @@ class Runtime {
        (['site','chromeSite'].includes(a)&&s.quickLaunch)||
        (a==='system'&&v.op==='brightness'&&Math.abs(v.delta)<=10)||step.settingsSearch)
     const actionSession = a === 'message' ? null : this.actionApprovalSession(j.rawLiveSession)
-    const trustedAction = a !== 'message' && mode !== 'timer' && (s.autoActions || actionSession?.approved)
+    // Destructive chords (Alt+F4/Delete/Backspace) are never authorised by
+    // a stale Live-session approval alone: each genuine user intent gets
+    // its own current authorisation. Explicit autoActions still applies.
+    const destructiveKey = a === 'keys' && /(?:^|\+| )(?:f4|delete|backspace)(?: |$)/.test(v)
+    const trustedAction = a !== 'message' && mode !== 'timer' &&
+      (s.autoActions || (!destructiveKey && actionSession?.approved))
     if (a === 'vision') {
       // Local-first perception: read-oriented questions are answered from
       // on-machine Windows OCR when it yields real text — no screenshot is
@@ -1011,6 +1162,18 @@ class Runtime {
       if (this.desktopOwner) throw Error('Another task owns desktop input. Try again after it finishes.')
       this.desktopOwner = j.id
       try {
+        // Re-verify the authorised target identity immediately before any
+        // foreground input: if focus moved to a different window since
+        // authorisation (approval wait, queue, provider delay), stop and
+        // ask again instead of sending input to the new foreground app.
+        if (['keys', 'click', 'type'].includes(a) && typeof this.win.target === 'function') {
+          let now = null
+          try { now = this.win.target() } catch {}
+          const want = step.authorizedTarget || t
+          if (now && want && (now.handle !== want.handle || now.pid !== want.pid ||
+            (now.exe && want.exe && String(now.exe).toLowerCase() !== String(want.exe).toLowerCase())))
+            throw Error('The target changed before the action could run. Nothing was sent — please ask again.')
+        }
         if (a === 'keys' && !validForContext(v, t)) throw Error('Use the app’s own command for that shortcut.')
         const hasLabel = typeof v === 'string' || (v && typeof v === 'object' && typeof v.label === 'string')
         const targetLabel = typeof v === 'string' ? v : v?.label

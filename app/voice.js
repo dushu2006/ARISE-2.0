@@ -21,6 +21,10 @@ const {
 const {
   route
 } = require('./router')
+const {
+  normalizeRequestText,
+  hashForTrace
+} = require('./requests')
 const whisper=require('./whisper')
 const script = Buffer.from(readFileSync(join(__dirname, 'listen.ps1'), 'utf8'), 'utf16le').toString('base64')
 
@@ -91,9 +95,17 @@ class Voice {
   constructor(store, send, run) {
     Object.assign(this, {
       store,
-      send,
       run
     });
+    // Capture assistant output fingerprints so the assistant's own speech
+    // can never be re-recognized as a new user instruction.
+    this._lastAssistantOutput = null
+    this.send = (name, data) => {
+      try {
+        if (['answer', 'liveAnswer', 'localAnswer'].includes(name)) this._noteAssistantOutput(data)
+      } catch {}
+      return send(name, data)
+    }
     this.mode = 'off';
     this.speaking = false;
     this.micMuted = false;
@@ -104,6 +116,16 @@ class Voice {
     this.waitingSpeech = false;
     this.lastVoiceAt = 0;
     this.epoch = 0
+  }
+  _noteAssistantOutput(value) {
+    const text = typeof value === 'string' ? value : value?.text || ''
+    if (!text.trim()) return
+    this._lastAssistantOutput = { key: normalizeRequestText(text), at: Date.now() }
+  }
+  _trace(stage, extra = {}) {
+    try {
+      this.send('trace', { at: Date.now(), stage, epoch: this.epoch, ...extra })
+    } catch {}
   }
   state(mode) {
     this.mode = mode;
@@ -126,6 +148,7 @@ class Voice {
     this.ws?.terminate();
     this.ws = null;
     this.ready = false
+    this._audioTraceSeen = false
     this.capture?.abort();
     this.capture = null
     this.send('audioStop');
@@ -241,6 +264,10 @@ class Voice {
   }) {
     if (id !== this.epoch || !(bytes instanceof Uint8Array) || !bytes.length) return
     if (this.micMuted) return
+    if (!this._audioTraceSeen) {
+      this._audioTraceSeen = true
+      this._trace('audio.received', { mode: this.mode, bytes: bytes.length, speaking: this.speaking })
+    }
     if (this.ready && this.mode === 'live' && bytes.length <= 32768) {
       if (this.ws.bufferedAmount > 160000) return this.fail('Connection too slow for live audio.')
       if(this.store.settings().modelMode==='realtime')return this.transmit({type:'input_audio_buffer.append',audio:Buffer.from(bytes).toString('base64')})
@@ -334,8 +361,21 @@ class Voice {
     const now = Date.now()
     if (this._lastFinal && this._lastFinal.key === finalKey && this._lastFinal.epoch === id &&
       now - this._lastFinal.at < 1500) return
+    // Self-trigger guard: a finalized transcript that matches text ARISE
+    // itself just spoke is speaker echo, not a new user instruction.
+    const out = this._lastAssistantOutput
+    if (!test && out && now - out.at < 8000 && out.key &&
+      (finalKey === out.key || out.key.includes(finalKey) || finalKey.includes(out.key))) {
+      this._trace('voice.final.echoSuppressed', { textHash: hashForTrace(text), textLength: text.trim().length })
+      if (continuous) {
+        clearTimeout(this.resumeTimer)
+        this.resumeTimer = setTimeout(() => this.continueListening(id), 250)
+      }
+      return
+    }
     this._lastFinal = { key: finalKey, epoch: id, at: now }
-    const options = { utteranceId: 'utt-' + id + '-' + (++this.utteranceSeq), sessionId: 'voice-' + id }
+    const options = { utteranceId: 'utt-' + id + '-' + (++this.utteranceSeq), sessionId: 'voice-' + id, intentProvenance: 'user-transcript' }
+    this._trace('voice.final', { utteranceId: options.utteranceId, sessionId: options.sessionId, textHash: hashForTrace(text), textLength: text.trim().length, speaking: this.speaking, continuous })
     if (!continuous) {
       this.idle(1200)
       void this.run(text.trim(), 'direct', null, null, options)
@@ -372,7 +412,7 @@ class Voice {
   // the Live session as a text turn, so the selected Gemini voice speaks
   // it. Local Windows speech is used only when the user explicitly allows
   // voice fallback; otherwise the text is shown.
-  deliverLiveResult(result, sessionId, turnIndex, epoch) {
+  deliverLiveResult(result, sessionId, turnIndex, epoch, intentId = null) {
     if (epoch !== this.epoch) return
     const settings = this.store.settings()
     if (settings.voiceFallback === 'local') {
@@ -384,7 +424,9 @@ class Voice {
         turns: [{
           role: 'user',
           parts: [{
-            text: 'ARISE local tool result — speak the outcome briefly: ' + result.slice(0, 2000)
+            text: 'ARISE local tool result' + (intentId ? ' (intent ' + intentId + ')' : '') +
+              ' — this is a completed result, not a new user instruction. Speak the outcome briefly and do not call operate again for it: ' +
+              result.slice(0, 2000)
           }]
         }],
         turnComplete: true
@@ -408,10 +450,37 @@ class Voice {
     let interrupted = false
     let turnIndex = 0
     let handledThisTurn = false
+    // User-intent ownership. A provider toolCallId is NOT proof of a new
+    // user instruction: after a tool result the model may emit further
+    // operate calls (new ids, later turns) for the same utterance. Exactly
+    // one execution is claimed per proven user intent; the budget resets
+    // only when genuinely new user speech is transcribed — never on
+    // turnComplete, tool responses, or reconnect.
+    let intentSeq = 0
+    let activeIntentId = null
+    let activeIntentTurn = -1
+    let activeIntentProvenance = 'none' // 'user-transcript' | 'tool-only'
+    let intentJob = null // the single execution claimed for the active intent
+    let intentRequestKey = null
+    let bargeReset = false
     const seen = new Set() // provider call ids already claimed this session
     const cancelledIds = new Set() // provider-cancelled ids: never execute or answer late
     const callControllers = new Map() // call id -> AbortController for its execution
-    const turnJobs = new Map() // one execution per normalized request per turn
+    const trace = (stage, extra = {}) => this._trace(stage, { sessionId, ...extra })
+    const startIntent = provenance => {
+      intentSeq++
+      activeIntentId = sessionId + ':intent-' + intentSeq
+      activeIntentTurn = turnIndex
+      activeIntentProvenance = provenance
+      intentJob = null
+      intentRequestKey = null
+      bargeReset = false
+      trace('live.intent.started', { intentId: activeIntentId, provenance, turnId: sessionId + ':' + turnIndex })
+      return activeIntentId
+    }
+    const blockedResult = () => 'operate blocked: this user instruction already produced one task, ' +
+      'which was executed once. I will not run another action until the user speaks a new instruction.'
+    trace('live.session.started', { sessionId })
     const ws = this.ws = new Socket(
       'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent', {
         headers: {
@@ -422,15 +491,23 @@ class Voice {
     const end = () => {
       if (id === this.epoch) this.fail('Gemini Live session ended. Check the key, model and network.')
     }
-    const respond = (callId, result) => {
+    const respond = (callId, result, meta = {}) => {
       if (id !== this.epoch || cancelledIds.has(callId)) return
+      trace('live.toolResult.sent', {
+        toolCallId: callId,
+        intentId: meta.intentId || activeIntentId,
+        resultHash: hashForTrace(String(result)),
+        alreadyExecuted: !!meta.alreadyExecuted
+      })
       this.transmit({
         toolResponse: {
           functionResponses: [{
             id: callId,
             name: 'operate',
             response: {
-              result: String(result).slice(0, 4000)
+              result: String(result).slice(0, 4000),
+              ...(meta.intentId ? { intentId: meta.intentId } : {}),
+              ...(meta.alreadyExecuted ? { alreadyExecuted: true } : {})
             }
           }]
         }
@@ -460,6 +537,7 @@ class Voice {
       if (data.setupComplete) {
         clearTimeout(this.deadline);
         this.ready = true;
+        trace('live.session.ready', {})
         this.state('live');
         this.send('capture', {
           mode: 'live',
@@ -474,12 +552,39 @@ class Voice {
         interrupted = true
         reply = ''
         // Barge-in supersedes this turn: abort its pending executions so a
-        // late result can neither act nor be spoken into the new turn.
+        // late result can neither act nor be spoken into the new turn. The
+        // consumed intent budget is NOT refunded — only genuinely new user
+        // speech (the next transcription fragments) starts a new intent.
         for (const callId of [...callControllers.keys()]) cancelCall(callId)
-        turnJobs.clear()
+        bargeReset = true
+        trace('live.turn.interrupted', { turnId: sessionId + ':' + turnIndex })
         this.send('audioInterrupt')
       }
-      if (c?.inputTranscription?.text) heard += c.inputTranscription.text
+      if (c?.inputTranscription?.text) {
+        const fragment = c.inputTranscription.text
+        if (this.speaking && !interrupted) {
+          // Transcription arriving while ARISE itself is speaking, with no
+          // barge-in signal, is treated as speaker echo: it must neither
+          // start a new intent nor feed local recovery.
+          trace('live.input.echoSuppressed', {
+            turnId: sessionId + ':' + turnIndex,
+            textHash: hashForTrace(fragment),
+            textLength: fragment.length
+          })
+        } else {
+          const newSpeech = !activeIntentId || turnIndex > activeIntentTurn || bargeReset
+          if (newSpeech) startIntent('user-transcript')
+          else if (activeIntentProvenance === 'tool-only' && !intentJob) activeIntentProvenance = 'user-transcript'
+          heard += fragment
+          trace('live.input.transcription', {
+            intentId: activeIntentId,
+            turnId: sessionId + ':' + turnIndex,
+            provenance: activeIntentProvenance,
+            textHash: hashForTrace(fragment),
+            textLength: fragment.length
+          })
+        }
+      }
       if (c?.outputTranscription?.text) {
         reply += c.outputTranscription.text;
         this.send('partial', {
@@ -493,44 +598,83 @@ class Voice {
           if (cur.talk && !cur.speechMuted && cur.quiet < Date.now()) this.send('pcm', p.inlineData.data)
         }
       }
-      // Claim this turn's tool calls BEFORE the turn-complete fallback
-      // below runs, so local recovery can never execute an utterance the
-      // model already handled (or vice versa). Each provider call id gets
-      // exactly one response; the underlying request executes once per turn.
+      // Claim tool calls against the proven user intent BEFORE the
+      // turn-complete fallback runs, so local recovery can never execute an
+      // utterance the model already handled (or vice versa). The budget is
+      // one execution per user intent across ALL provider turns until new
+      // user speech arrives: a model-generated call after a successful
+      // result — under any new call id — is answered from the single
+      // execution and never runs again.
       for (const call of data.toolCall?.functionCalls || []) {
         if (!call?.id || cancelledIds.has(call.id) || seen.has(call.id)) continue
         seen.add(call.id)
-        handledThisTurn = true
         if (call.name !== 'operate' || typeof call.args?.request !== 'string' || !call.args.request.trim()) {
           respond(call.id, 'Invalid Windows request.')
           continue
         }
         const request = call.args.request
-        const turnKey = request.trim().toLowerCase().replace(/\s+/g, ' ')
-        let job = turnJobs.get(turnKey)
-        if (!job) {
-          const controller = new AbortController()
-          callControllers.set(call.id, controller)
-          try {
-            job = Promise.resolve(this.run(request, 'live', liveSession, {
-              toolCallId: call.id,
-              sessionId,
-              turnId: sessionId + ':' + turnIndex,
-              signal: controller.signal
-            }))
-          } catch (err) {
-            job = Promise.resolve('operate failed: ' + String(err?.message || err).slice(0, 300))
-          }
-          job = job.catch(err => 'operate failed: ' + String(err?.message || err).slice(0, 300))
-          turnJobs.set(turnKey, job)
-        } else if (!callControllers.has(call.id)) {
-          // Same-turn duplicate under a new call id: reuse the turn's single
-          // execution (still answer this id) without running anything again.
-          callControllers.set(call.id, new AbortController())
+        const reqKey = normalizeRequestText(request)
+        // A tool call arriving while ARISE itself is speaking, with no
+        // proven user transcript behind it, is treated as possible speaker
+        // echo driving the model — never as a new user instruction.
+        if (this.speaking && !interrupted && activeIntentProvenance !== 'user-transcript') {
+          trace('live.toolCall.blockedEcho', {
+            toolCallId: call.id,
+            turnId: sessionId + ':' + turnIndex,
+            requestHash: hashForTrace(request)
+          })
+          respond(call.id, blockedResult())
+          continue
         }
+        if (!activeIntentId) startIntent('tool-only')
+        handledThisTurn = true
+        if (intentJob) {
+          const same = intentRequestKey === reqKey
+          trace('live.toolCall.blocked', {
+            intentId: activeIntentId,
+            toolCallId: call.id,
+            turnId: sessionId + ':' + turnIndex,
+            requestHash: hashForTrace(request),
+            sameRequest: same
+          })
+          if (!callControllers.has(call.id)) callControllers.set(call.id, new AbortController())
+          const blockedText = same ? null : blockedResult()
+          intentJob.then(result => {
+            callControllers.delete(call.id)
+            respond(call.id, blockedText || result, { intentId: activeIntentId, alreadyExecuted: true })
+          })
+          continue
+        }
+        const controller = new AbortController()
+        callControllers.set(call.id, controller)
+        intentRequestKey = reqKey
+        activeIntentTurn = turnIndex
+        trace('live.toolCall.claimed', {
+          intentId: activeIntentId,
+          toolCallId: call.id,
+          turnId: sessionId + ':' + turnIndex,
+          requestHash: hashForTrace(request),
+          provenance: activeIntentProvenance
+        })
+        let job
+        try {
+          job = Promise.resolve(this.run(request, 'live', liveSession, {
+            toolCallId: call.id,
+            utteranceId: activeIntentId,
+            intentId: activeIntentId,
+            intentProvenance: activeIntentProvenance,
+            sessionId,
+            turnId: sessionId + ':' + turnIndex,
+            signal: controller.signal
+          }))
+        } catch (err) {
+          job = Promise.resolve('operate failed: ' + String(err?.message || err).slice(0, 300))
+        }
+        job = job.catch(err => 'operate failed: ' + String(err?.message || err).slice(0, 300))
+        intentJob = job
         job.then(result => {
           callControllers.delete(call.id)
-          respond(call.id, result) // respond() drops cancelled/superseded calls
+          respond(call.id, result, { intentId: activeIntentId, alreadyExecuted: true })
         })
       }
       for (const callId of data.toolCallCancellation?.ids || []) cancelCall(callId)
@@ -542,19 +686,38 @@ class Voice {
         }
         const missed = !handledThisTurn && !interrupted && missedCommand(heard, reply)
         if (missed) {
-          this.run(missed, 'live', liveSession, {
-            utteranceId: 'missed-' + sessionId + '-' + turnIndex,
-            sessionId,
-            turnId: sessionId + ':' + turnIndex
-          }).then(result => this.deliverLiveResult(String(result), sessionId, turnIndex, id)
-          ).catch(err => {
-            if (id === this.epoch) this.send('error',
-              'Screen reading failed: ' + String(err?.message || err).slice(0, 200))
-          })
+          if (!activeIntentId) startIntent('user-transcript')
+          if (!intentJob) {
+            const fallbackIntent = activeIntentId
+            intentRequestKey = normalizeRequestText(missed)
+            activeIntentTurn = turnIndex
+            trace('live.fallback.claimed', {
+              intentId: fallbackIntent,
+              turnId: sessionId + ':' + turnIndex,
+              requestHash: hashForTrace(missed)
+            })
+            let job
+            try {
+              job = Promise.resolve(this.run(missed, 'live', liveSession, {
+                utteranceId: fallbackIntent,
+                intentId: fallbackIntent,
+                intentProvenance: 'user-transcript',
+                sessionId,
+                turnId: sessionId + ':' + turnIndex
+              }))
+            } catch (err) {
+              job = Promise.resolve('operate failed: ' + String(err?.message || err).slice(0, 300))
+            }
+            intentJob = job.catch(err => 'operate failed: ' + String(err?.message || err).slice(0, 300))
+            intentJob.then(result => this.deliverLiveResult(String(result), sessionId, turnIndex, id, fallbackIntent))
+          } else {
+            trace('live.fallback.blocked', { intentId: activeIntentId, turnId: sessionId + ':' + turnIndex })
+          }
         }
         turnIndex++
         handledThisTurn = interrupted = false
-        turnJobs.clear()
+        // NOTE: intentJob deliberately survives turnComplete. Only new user
+        // speech starts a new intent; a model turn boundary does not.
         this.send('update');
         heard = '';
         reply = ''

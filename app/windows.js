@@ -332,10 +332,30 @@ function desktop(electron) {
     return last
   }
 
+  // One-shot dispatch consumption, keyed by Runtime's effect claim. Even if
+  // a caller bypassed the claim layer, the same authorised action can reach
+  // SendInput at most once in this process.
+  const consumedEffects = new Map()
+  function consumeEffect(step) {
+    const key = step?.effectScopeKey
+    if (!key) return
+    const now = Date.now()
+    for (const [k, at] of consumedEffects) if (now - at > 600000) consumedEffects.delete(k)
+    if (consumedEffects.has(key)) throw Error(
+      'This action was already executed once for the current user instruction. It will not be repeated.')
+    consumedEffects.set(key, now)
+  }
   function check(t, signal, requireActive = true) {
     signal?.throwIfAborted()
-    if (!t?.handle || inspect(t.handle).pid !== t.pid || t.pid === process.pid) throw Error(
+    if (!t?.handle) throw Error('Select the target application first.')
+    const cur = inspect(t.handle)
+    if (cur.pid !== t.pid || t.pid === process.pid) throw Error(
       'Select the target application first.')
+    if ((t.exe && cur.exe && cur.exe.toLowerCase() !== String(t.exe).toLowerCase()) ||
+      (t.scope && cur.scope && cur.scope !== t.scope) ||
+      (/applicationframehost\.exe/i.test(cur.exe || t.exe || '') && t.title &&
+        normalize(cur.title) !== normalize(t.title)))
+      throw Error('The target window changed identity. Nothing was sent.')
     if (requireActive && (Number(front()) !== t.handle || input.typing() || input.pressing())) throw Error(
       'Paused. Your active window or input changed.')
   }
@@ -679,6 +699,7 @@ function desktop(electron) {
       action,
       value
     } = step
+    consumeEffect(step)
     if (action === 'window') return resize(t, value, signal)
     await acquire(t, signal)
     if (action === 'keys') {
@@ -775,6 +796,9 @@ function desktop(electron) {
         check(t, signal)
       }
       if (action === 'click') {
+        // Final identity + foreground verification immediately before the
+        // click is sent: no await separates this check from SendInput.
+        check(t, signal)
         const previous = useCursor ? null : input.cursorPos?.()
         input.click(point, button, count)
         spark({

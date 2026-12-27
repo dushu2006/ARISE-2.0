@@ -71,7 +71,7 @@ async function main() {
       'UI Automation access', 'Screen capture', 'Clipboard write+restore',
       'Background execution + cancellation', 'Sleep/resume recovery', 'App shutdown cleanliness',
       'Window enumeration identity fields', 'Calculator close-target identity (read-only)',
-      'Chrome close-target identity (read-only)'
+      'Chrome close-target identity (read-only)', 'Replay guard harmless-window Alt+F4 check'
     ]) record('windows', name, 'BLOCKED', BLOCKED_OFFWIN)
   } else {
     // PowerShell availability + script parse (real parser, every shipped .ps1)
@@ -171,6 +171,40 @@ async function main() {
     } else {
       record('windows', 'Electron binary runs', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
       record('windows', 'Electron smoke startup', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
+    }
+
+    // Opt-in harmless-window replay check: spawns the Electron smoke run
+    // with ARISE_WINDOWS_REPLAY_CHECK=1, which opens two temporary Notepad
+    // windows and proves one authorised Alt+F4 executes once while a
+    // model repeat on the same intent leaves the sentinel window untouched.
+    // Passes only on the marker line + clean exit; otherwise BLOCKED until
+    // a human opts in on an interactive Windows desktop.
+    if (process.env.ARISE_WINDOWS_REPLAY_CHECK !== '1') {
+      record('windows', 'Replay guard harmless-window Alt+F4 check', 'BLOCKED',
+        'opt-in: set ARISE_WINDOWS_REPLAY_CHECK=1 before running (opens 2 temp Notepad windows, closes them itself)')
+    } else if (typeof electronExe !== 'string' || !fs.existsSync(electronExe)) {
+      record('windows', 'Replay guard harmless-window Alt+F4 check', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
+    } else {
+      const replay = await new Promise(res => {
+        const child = spawn(electronExe, ['.', '--smoke'], {
+          cwd: root, windowsHide: true,
+          env: { ...process.env, ARISE_WINDOWS_REPLAY_CHECK: '1' }
+        })
+        let out = '', done = false
+        const timer = setTimeout(() => {
+          if (!done) { done = true; try { child.kill() } catch {} res({ timeout: true, out }) }
+        }, 120000)
+        child.stdout?.on('data', d => { out = (out + String(d)).slice(-20000) })
+        child.stderr?.on('data', d => { out = (out + String(d)).slice(-20000) })
+        child.on('error', err => { if (!done) { done = true; clearTimeout(timer); res({ error: err.message, out }) } })
+        child.on('exit', code => { if (!done) { done = true; clearTimeout(timer); res({ code, out }) } })
+      })
+      const marker = /ARISE_CHECK replay guard harmless windows: one Alt\+F4, sentinel untouched/.test(replay.out || '')
+      record('windows', 'Replay guard harmless-window Alt+F4 check',
+        replay.timeout ? 'BLOCKED' : replay.error || replay.code !== 0 ? 'FAIL' : marker ? 'PASS' : 'FAIL',
+        replay.timeout ? 'exceeded 120s (needs interactive desktop?)' :
+          replay.error || !marker ? 'exit ' + replay.code + ', marker ' + (marker ? 'present' : 'missing') :
+          'one Alt+F4 executed; sentinel temp window received no input')
     }
 
     // Requires a live interactive Electron session to do safely; the smoke

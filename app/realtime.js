@@ -5,6 +5,10 @@ const {
 const {
   local
 } = require('./ai')
+const {
+  normalizeRequestText,
+  hashForTrace
+} = require('./requests')
 
 function realtime(v, s, id, setup, Socket = WebSocket) {
   const profile = s.profiles.find(p => p.id === s.realtimeProfile)
@@ -90,7 +94,33 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
   const seen = new Set()
   const cancelledIds = new Set()
   const callControllers = new Map()
-  const turnCache = new Map() // one execution per normalized request per response
+  // User-intent ownership, mirroring Gemini Live: one execution per proven
+  // user instruction (server-VAD speech) across all provider responses
+  // until new speech arrives. New call ids/response ids alone never prove
+  // a new instruction, so model-generated repeats after a result are
+  // answered from the single execution instead of running again.
+  let intentSeq = 0
+  let activeIntentId = null
+  let activeIntentProvenance = 'none'
+  let intentJob = null
+  let intentRequestKey = null
+  let responseSeq = 0
+  let responseDoneSeq = 0
+  let intentClaimResponseSeq = -1
+  const trace = (stage, extra = {}) => { try { v._trace?.(stage, { sessionId, ...extra }) } catch {} }
+  const startIntent = provenance => {
+    intentSeq++
+    activeIntentId = sessionId + ':intent-' + intentSeq
+    activeIntentProvenance = provenance
+    intentJob = null
+    intentRequestKey = null
+    intentClaimResponseSeq = -1
+    trace('realtime.intent.started', { intentId: activeIntentId, provenance })
+    return activeIntentId
+  }
+  const blockedResult = () => 'operate blocked: this user instruction already produced one task, ' +
+    'which was executed once. I will not run another action until the user speaks a new instruction.'
+  trace('realtime.session.started', {})
   let currentResponseId = ''
   let busy = false,
     pending = 0,
@@ -112,7 +142,7 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
     try {
       e = JSON.parse(raw)
     } catch {
-      return fail()
+      return // malformed frame: ignore it, never tear the session down
     }
     switch (e?.type) {
       case 'error':
@@ -133,6 +163,13 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
         break
       case 'input_audio_buffer.speech_started':
         listening = true;
+        // Genuine new user speech is the only thing that opens a new intent
+        // budget. Speech arriving before any completed response for a
+        // claimed intent belongs to that same instruction.
+        if (!activeIntentId || (intentJob && responseDoneSeq > intentClaimResponseSeq))
+          startIntent('user-transcript')
+        else if (activeIntentProvenance === 'tool-only' && !intentJob) activeIntentProvenance = 'user-transcript'
+        trace('realtime.input.speechStarted', { intentId: activeIntentId, provenance: activeIntentProvenance })
         v.send('audioInterrupt');
         break
       case 'input_audio_buffer.speech_stopped':
@@ -140,6 +177,7 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
         break
       case 'response.created':
         busy = true;
+        responseSeq++;
         currentResponseId = e.response?.id || currentResponseId;
         reply = '';
         break
@@ -167,23 +205,47 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
           request = JSON.parse(e.arguments).request
         } catch {}
         const valid = e.name === 'operate' && typeof request === 'string' && request.trim()
-        const turnKey = (e.response_id || currentResponseId || '') + ':' + (valid ? request.trim().toLowerCase() : '')
+        const reqKey = valid ? normalizeRequestText(request) : ''
         const controller = new AbortController()
         callControllers.set(e.call_id, controller)
-        let operation = turnCache.get(turnKey)
-        if (!operation) {
+        if (!activeIntentId) startIntent('tool-only')
+        let operation
+        if (intentJob) {
+          const same = intentRequestKey === reqKey
+          trace('realtime.toolCall.blocked', {
+            intentId: activeIntentId,
+            toolCallId: e.call_id,
+            requestHash: hashForTrace(request || ''),
+            sameRequest: same
+          })
+          operation = intentJob.then(result => same ? result : blockedResult())
+        } else if (valid) {
+          intentRequestKey = reqKey
+          intentClaimResponseSeq = responseSeq
+          trace('realtime.toolCall.claimed', {
+            intentId: activeIntentId,
+            toolCallId: e.call_id,
+            responseId: e.response_id || currentResponseId,
+            requestHash: hashForTrace(request),
+            provenance: activeIntentProvenance
+          })
           try {
-            operation = Promise.resolve(valid ? v.run(request, 'live', session, {
+            operation = Promise.resolve(v.run(request, 'live', session, {
               toolCallId: e.call_id,
+              utteranceId: activeIntentId,
+              intentId: activeIntentId,
+              intentProvenance: activeIntentProvenance,
               sessionId,
-              turnId: sessionId + ':' + (e.response_id || currentResponseId),
+              turnId: sessionId + ':' + (e.response_id || currentResponseId || responseSeq),
               signal: controller.signal
-            }) : 'Invalid Windows request.')
+            }))
           } catch (err) {
             operation = Promise.resolve('operate failed: ' + String(err?.message || err).slice(0, 300))
           }
           operation = operation.catch(err => 'operate failed: ' + String(err?.message || err).slice(0, 300))
-          turnCache.set(turnKey, operation)
+          intentJob = operation
+        } else {
+          operation = Promise.resolve('Invalid Windows request.')
         }
         pending++
         operation.then(result => {
@@ -199,9 +261,16 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
               type: 'function_call_output',
               call_id: e.call_id,
               output: JSON.stringify({
-                result: String(result).slice(0, 4000)
+                result: String(result).slice(0, 4000),
+                intentId: activeIntentId,
+                alreadyExecuted: true
               })
             }
+          })
+          trace('realtime.toolResult.sent', {
+            intentId: activeIntentId,
+            toolCallId: e.call_id,
+            resultHash: hashForTrace(String(result))
           })
           needsResponse = true;
           respond()
@@ -214,7 +283,10 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
           callControllers.get(callId)?.abort()
           callControllers.delete(callId)
         }
-        turnCache.clear()
+        // The intent budget stays consumed after cancellation; only new
+        // user speech (speech_started) opens a fresh intent. Marking the
+        // response done lets that next genuine speech_start reset it.
+        responseDoneSeq = responseSeq
         break
       case 'conversation.item.deleted':
         if (e.item_id && callControllers.has(e.item_id)) {
@@ -225,7 +297,7 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
         break
       case 'response.done':
         busy = false;
-        turnCache.clear()
+        responseDoneSeq = responseSeq
         if (e.response?.status === 'failed') return fail()
         if (reply.trim() && e.response?.status !== 'cancelled') {
           v.store.chat('assistant', reply);

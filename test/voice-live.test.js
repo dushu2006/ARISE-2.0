@@ -116,8 +116,14 @@ test('Live screen reading delivers the result into the turn and the session cont
     assert.equal(runs[0].source, 'live')
     assert.match(toolResponses()[0].response.result, /Display selected/)
     assert.equal(ws.terminated, false)
-    // End of turn, then a follow-up request in the next turn executes again.
+    // End of turn. A model-only repeat (new call id, no new user speech)
+    // must NOT execute again; a genuine follow-up — new user transcription
+    // first — executes exactly once.
     ws.emit('message', JSON.stringify({ serverContent: { turnComplete: true } }))
+    tool(['sX', 'screen what can you see on the screen'])
+    await settled(); await settled()
+    assert.equal(runs.length, 1, 'model-generated repeat after a result must not re-execute')
+    ws.emit('message', JSON.stringify({ serverContent: { inputTranscription: { text: 'open notepad' } } }))
     tool(['s2', 'open notepad'])
     await settled(); await settled()
     assert.equal(runs.length, 2)

@@ -813,6 +813,68 @@ async function smokeTest() {
   assert.match(sample, /logical processors/)
   assert(store.history().some(x => x.body === sample))
   console.log('ARISE_CHECK local routing and readback')
+  // Opt-in harmless-window replay check (ARISE_WINDOWS_REPLAY_CHECK=1):
+  // two temporary Notepad files prove the critical Windows bug is fixed —
+  // one authorised Alt+F4 closes the first temp window, a model repeat
+  // under the same user intent must not touch the sentinel second window,
+  // and a genuine new intent still works. Temp files only; both windows
+  // are closed by the check itself.
+  if (process.env.ARISE_WINDOWS_REPLAY_CHECK === '1') {
+    const os = require('node:os')
+    const { spawn } = require('node:child_process')
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'arise-replay-'))
+    const waitMs = ms => new Promise(r => setTimeout(r, ms))
+    const exists = h => { try { return !!h && win.inspect(h).handle === h && win.inspect(h).pid !== 0 } catch { return false } }
+    const openTemp = async name => {
+      const file = path.join(dir, name)
+      fs.writeFileSync(file, 'harmless replay check\r\n')
+      const child = spawn('notepad.exe', [file], { stdio: 'ignore' })
+      child.unref()
+      for (let i = 0; i < 60; i++) {
+        await waitMs(150)
+        const t = win.target()
+        if (t && String(t.title || '').includes(name)) return t
+      }
+      throw Error('temporary Notepad window did not appear: ' + name)
+    }
+    const probeRt = new Runtime({ store, emit, win, ask: async () => true, external: async () => {} })
+    const live = { signal: new AbortController().signal, approved: false }
+    let firstWin = null, sentinel = null
+    try {
+      firstWin = await openTemp('arise-first.txt')
+      const first = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-1', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-1', turnId: 'replay-check:0'
+      })
+      assert.match(first, /Shortcut sent to/)
+      await waitMs(500)
+      assert.equal(exists(firstWin.handle), false, 'authorised Alt+F4 should close the first temp window')
+      sentinel = await openTemp('arise-sentinel.txt')
+      assert.notEqual(sentinel.handle, firstWin.handle)
+      const repeat = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-1', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-2', turnId: 'replay-check:1'
+      })
+      assert.equal(repeat, first)
+      await waitMs(300)
+      assert.equal(exists(sentinel.handle), true, 'model repeat must not touch the sentinel window')
+      const second = await probeRt.run('press alt+f4', 'live', null, live, {
+        intentId: 'replay-check:intent-2', intentProvenance: 'user-transcript',
+        sessionId: 'replay-check', toolCallId: 'replay-3', turnId: 'replay-check:2'
+      })
+      assert.match(second, /Shortcut sent to/)
+      await waitMs(500)
+      assert.equal(exists(sentinel.handle), false, 'a genuine new intent should still work')
+      console.log('ARISE_CHECK replay guard harmless windows: one Alt+F4, sentinel untouched')
+    } finally {
+      for (const w of [firstWin, sentinel]) {
+        // Cleanup only by the exact handles this check opened — never by
+        // app name alone, which could match a user's own Notepad window.
+        if (w && exists(w.handle)) try { await win.closeApp('notepad', new AbortController().signal, w.handle) } catch {}
+      }
+      try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
+    }
+  }
   if (process.env.GITHUB_ACTIONS === 'true' && !app.isPackaged) await require('../checks/editor')(win, base)
 }
 

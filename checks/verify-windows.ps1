@@ -8,6 +8,8 @@
 # path. Safe by design: no messages sent, no personal files touched,
 # no destructive operations (integration checks use temp dirs and
 # read-only probes; Electron smoke only boots and quits the app).
+# Optional harmless-window replay check (temp Notepad windows only):
+#   $env:ARISE_WINDOWS_REPLAY_CHECK='1'; powershell -ExecutionPolicy Bypass -File checks\verify-windows.ps1
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
