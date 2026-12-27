@@ -32,6 +32,7 @@ let data = {},
   partial = '',
   pending = new Set(),
   mic = 'off',
+  wakeState = null,
   speaking = false,
   media, timer, latest = 0,
   fxState = null,
@@ -165,6 +166,27 @@ function theme(config) {
   syncParticleConfigs(s)
 }
 
+function wakeStatusText(snapshot) {
+  const w = snapshot || wakeState || {}
+  switch (w.state) {
+    case 'listening': return w.test ? 'Wake-word test listening — say “ARISE”.' : 'Wake word armed — say “ARISE”.'
+    case 'starting': return 'Wake word starting…'
+    case 'detected': return 'Wake word detected — listening for your instruction.'
+    case 'instruction': return 'Listening for your instruction.'
+    case 'recovering': return 'Wake word recovering — ' + (w.reason || 'restarting the local listener.')
+    case 'unavailable': return 'Wake word unavailable — ' + (w.lastError || w.reason || 'check microphone and speech settings.')
+    case 'disabled': return w.reason ? 'Wake word off — ' + w.reason : 'Wake word off.'
+    default: return s.wake ? 'Wake word starting…' : 'Wake word off.'
+  }
+}
+function updateWakeSurfaces() {
+  const status = $('wakeStatus')
+  if (status) {
+    const w = wakeState || {}
+    const detail = [w.locale ? 'Language ' + w.locale : '', w.input || ''].filter(Boolean).join(' · ')
+    status.textContent = wakeStatusText(w) + (detail ? '  (' + detail + ')' : '')
+  }
+}
 function reflect() {
   document.body.dataset.state = speaking ? 'speak' : !['off', 'wake'].includes(mic) ? 'listen' : pending.size ?
     'busy' : 'idle'
@@ -185,10 +207,12 @@ function reflect() {
   } [mic] || (speaking ? 'Speaking' : pending.size ? 'Working on ' + pending.size + ' task' + (pending.size >
     1 ? 's' : '') + '…' : ''))
   $('privacy').textContent = (s.localOnly ? 'Offline · local providers only' : 'Online · ' + (s.vision ?
-    'screen analysis on request' : 'screen analysis off')) + '   /   ' + (s.wake ? 'Say “ARISE”' : s.shortcut
+    'screen analysis on request' : 'screen analysis off')) + '   /   ' + (s.wake ? (wakeState?.armed ?
+    'Say “ARISE”' : wakeStatusText()) : s.shortcut
     .replaceAll('+', ' + '))
-  $('railInfo').replaceChildren(element('div', mic === 'wake' ? 'Wake word armed' : mic === 'off' ?
-    'Voice on demand' : 'Voice active', 'dot'), element('div', s.modelMode === 'live' ? 'Gemini Live' :
+  updateWakeSurfaces()
+  $('railInfo').replaceChildren(element('div', wakeState?.armed ? 'Wake word armed' : !['off', 'wake'].includes(mic) ?
+    'Voice active' : wakeState && s.wake ? wakeStatusText() : mic === 'off' ? 'Voice on demand' : 'Voice active', 'dot'), element('div', s.modelMode === 'live' ? 'Gemini Live' :
     ['speech','realtime'].includes(s.modelMode)?'Voice · '+s.realtimeModel:'Local · '+(data.recognition||'Windows')))
   $('model').textContent = s.profiles.filter(x=>!x.voiceOnly).find(x => !s.localOnly || /^http:\/\/(127\.0\.0\.1|localhost)/.test(x.url))
     ?.model || 'Local commands'
@@ -275,6 +299,7 @@ async function update(drawAll = false) {
   data = r;
   theme(r.config);
   mic = r.mode;
+  if (r.wake) wakeState = r.wake;
   reflect()
   if (tab === 'chat') chat()
   else if (drawAll || tab === 'tasks') draw()
@@ -320,6 +345,8 @@ function draw() {
     meter.style.width = '100%'
     const feedback = p('Save your settings, then test a phrase. The test never runs a command.')
     feedback.id = 'inputFeedback'
+    const wakeStatus = p(wakeStatusText(data.wake || wakeState))
+    wakeStatus.id = 'wakeStatus'
     async function refreshInputs() {
       const input = fields.microphone.input
       const previous = input.value
@@ -345,7 +372,7 @@ function draw() {
         f('talk', 'Speak answers aloud', 'checkbox'), f('speechMuted', 'Mute speech only — microphone and tasks keep working', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
-          'Pause after the wake word. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
+          'Say “ARISE” once, optionally with the command in the same breath (“Arise, open Chrome”) — it is never dropped. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
           ),
         f('taskStartAck', 'Speak a short acknowledgement when a task starts (“On it” — off by default)', 'checkbox'),
         f('announceCompletion', 'Announce completed actions aloud', 'checkbox'),
@@ -362,7 +389,7 @@ function draw() {
         f('locale', 'Windows speech language', 'select', ['en-US', 'en-IN', 'en-GB', 'en-AU']), f('speechEngine','Command recognition','select',[['auto','Whisper when installed'],['windows','Windows speech'],['custom','Custom Whisper URL']]), f('whisper',
           'Optional local whisper.cpp URL for mixed Telugu / English, e.g. http://127.0.0.1:8080/inference'), f(
           'shortcut', 'Voice shortcut'), p('Ctrl + Alt + A opens ARISE. Ctrl + Alt + Esc stops all actions.')),
-      panel(h('Speech input'),p('Saved command engine · '+(data.recognition||'Windows')+'. A saved Whisper URL takes priority in automatic mode.'), devices, meter, feedback,
+      panel(h('Speech input'),p('Saved command engine · '+(data.recognition||'Windows')+'. A saved Whisper URL takes priority in automatic mode.'), devices, meter, feedback, wakeStatus,
         row(button('Test recognition', async () => {
           if (fields.speechEngine.val !== s.speechEngine || fields.microphone.val !== s.microphone || fields.locale.val !== s.locale || fields.whisper
             .val !== s.whisper)
@@ -370,9 +397,13 @@ function draw() {
           feedback.textContent = 'Opening microphone…'
           await call('testInput')
         }), button('Refresh microphones', refreshInputs), button('Stop test', () => call('stopInput'))),
+        row(button('Test wake word', async () => {
+          feedback.textContent = 'Wake-word test listening — say “ARISE”, optionally followed by a command. Nothing will run.'
+          await call('testWake')
+        }), button('Stop wake test', () => call('stopWakeTest'))),
         f('reviewSpeech', 'Review standard voice commands before running', 'checkbox'),
         p(
-          'The wake word uses the Windows default input. Test recognition uses Windows English or the configured local Whisper server.')
+          'The wake word runs locally and uses the Windows default input device; the microphone selected above is used for commands and Live. “Wake word armed” is shown only while the local listener is actually running. Test recognition uses Windows English or the configured local Whisper server.')
         ),
       panel(h('Appearance'), box('grid', f('theme', 'Accent color', 'color'), f('size', 'Floating entity size', 'range',
         [64, 280, 4])), f('autoHide', 'Hide the floating entity when idle', 'checkbox'), f('reduceMotion',
@@ -825,6 +856,8 @@ async function initialize() {
     const meter = $('inputLevel');
     if (meter) meter.value = level
   }, fxAudio, pkt => window.arise.sendFx?.('audioFx', pkt))
+  if (navigator.mediaDevices?.addEventListener)
+    navigator.mediaDevices.addEventListener('devicechange', () => call('deviceChange').catch(() => {}))
   let lastAudio=0,acknowledging=false,ackGuard=null
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
@@ -898,6 +931,16 @@ async function initialize() {
         mic = v;
         fxState?.applyEvent('mic', { mode: v })
         reflect();
+        break
+      case 'wakeState':
+        wakeState = v;
+        updateWakeSurfaces();
+        reflect();
+        break
+      case 'wakeTest':
+        if ($('inputFeedback')) $('inputFeedback').textContent = v.detected ?
+          'Wake word detected.' + (v.trailing ? ' Trailing command preserved: “' + v.trailing + '” — nothing was run.' : '') :
+          'Heard: ' + (v.text || '') + (Number.isFinite(v.confidence) ? ' (' + Math.round(v.confidence * 100) + '%)' : '');
         break
       case 'elapsed':
         $('latency').textContent = v.ms < 1000 ? v.ms + ' ms' : (v.ms / 1000).toFixed(1) + ' s';

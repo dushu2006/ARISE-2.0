@@ -240,6 +240,26 @@ function route(raw, scope = 'general', custom = {}) {
     return direct('vision', m[2] || (/^read\b/.test(m[1]) ? m[1] : 'Describe the visible window and any errors.'))
   if (/^(?:check )?(?:what|which) error\b.*\bscreen\b|error (?:is )?(?:showing|visible) (?:on|in) (?:my|the) screen/.test(s))
     return direct('vision', 'Explain the error visible on screen and how to solve it.')
+  // Ordinal clicks inspect the current window's accessibility structure
+  // and pick by position ("click the first result"), never by guessing a
+  // control literally named "first result".
+  if ((m = /^((?:double|right)[ -]click|click|press|point(?: to| at)?)(?: (?:on|at))? (?:the )?(first|second|third|fourth|fifth|last)(?: (result|item|link|entry|option|button|tab|control|element))?$/.exec(s))) {
+    const verb = m[1].replace('double', 'double').startsWith('point') ? 'point' : 'click'
+    const ordinal = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, last: -1 }[m[2]]
+    const value = { ordinal, noun: m[3] || 'item' }
+    if (m[1].startsWith('double')) value.count = 2
+    if (m[1].startsWith('right')) value.button = 'right'
+    return direct(verb, value)
+  }
+  // Pointer-context clicks ("click this button") act at the current
+  // pointer position; the fast path resolves the control under the
+  // pointer through accessibility before any mouse fallback.
+  if ((m = /^((?:double|right)[ -]click|click)(?: (?:on|at))? (?:this|that|it)(?: (button|control|element|target))?$/.exec(s)) ||
+      /^click (?:here|there|it|current (?:position|spot|cursor))$/.test(s)) {
+    const verb = m?.[1] || 'click'
+    const value = { cursor: true, button: verb.startsWith('right') ? 'right' : 'left', count: verb.startsWith('double') ? 2 : 1 }
+    return direct('click', value)
+  }
   if ((m = /^(double|right)[ -]click(?: (?:on |at )?(?:here|there|it|the target|current (?:position|spot|cursor)))?$/.exec(s)))
     return direct('click', {
       cursor: true,
@@ -250,7 +270,7 @@ function route(raw, scope = 'general', custom = {}) {
     const coords = parseCoords(m[2])
     const opts = { button: m[1] === 'right' ? 'right' : 'left', count: m[1] === 'double' ? 2 : 1 }
     if (coords) return direct('click', { ...coords, ...opts })
-    return direct('click', { label: m[2].replace(/^chat\s+/i, ''), ...opts })
+    return direct('click', { label: m[2].replace(/^chat\s+/i, '').replace(/\s+(?:button|control|link|tab)$/i, ''), ...opts })
   }
   if ((m = /^(?:click(?: (?:on|at))?|point (?:to|at)) (?:the )?(-?\d{1,5}\s*(?:,\s*|\s+)-?\d{1,5})$/.exec(s))) {
     const coords = parseCoords(m[1])
@@ -259,7 +279,7 @@ function route(raw, scope = 'general', custom = {}) {
   if (/^click (?:here|there|it|current (?:position|spot|cursor))$/.test(s))
     return direct('click', { cursor: true, button: 'left', count: 1 })
   if ((m = /^(?:click(?: on)?|press (?:the )?button|point (?:to|at)) (?:the )?(.+)$/.exec(s))) return direct(s.startsWith(
-    'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, ''))
+    'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, '').replace(/\s+(?:button|control|link|tab)$/i, ''))
   if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',
     m[1])
   if ((m =

@@ -36,9 +36,9 @@ try {
 try {
   const { defaults } = require('../app/store')
   const ok = defaults.taskStartAck === false && defaults.voiceFallback === 'visual' &&
-    defaults.allowFallback === false && defaults.autoLearn === true
+    defaults.allowFallback === false && defaults.autoLearn === true && defaults.wake === true
   report(ok ? 'PASS' : 'FAIL', 'safe defaults',
-    'no spoken task-start ack, visual voice fallback, provider fallback off, autoLearn on')
+    'no spoken task-start ack, visual voice fallback, provider fallback off, autoLearn on, local wake word on by default')
 } catch (e) {
   report('FAIL', 'safe defaults', e.message)
 }
@@ -59,10 +59,30 @@ try {
 }
 
 try {
+  const { parseWakeText, parseWakeLine, WakeStateMachine } = require('../app/wake')
+  const { route } = require('../app/router')
+  const machine = new WakeStateMachine()
+  const checks = [
+    parseWakeText('Arise, open Chrome').trailing === 'open Chrome',
+    parseWakeLine('AWAKE\tclick Settings').trailing === 'click Settings',
+    machine.set('starting').armed === false,
+    machine.set('listening').armed === true,
+    route('click the first result').value.ordinal === 1,
+    route('click this button').value.cursor === true,
+    route('click the Settings button') === 'settings' || route('click the Settings button').value === 'settings'
+  ]
+  report(checks.every(Boolean) ? 'PASS' : 'FAIL', 'pass-6 wake/click logic',
+    'same-utterance trailing command, READY-gated armed state, ordinal and pointer clicks')
+} catch (e) {
+  report('FAIL', 'pass-6 wake/click logic', e.message)
+}
+
+try {
   require('../app/circuit'); require('../app/engine'); require('../app/capabilities')
   require('../app/workflows'); require('../app/watchers'); require('../app/locks')
   require('../app/perception'); require('../app/ack'); require('../app/perf')
-  report('PASS', 'core modules load', 'circuit, engine, capabilities, workflows, watchers, locks, perception, ack, perf')
+  require('../app/wake'); require('../app/clickfast')
+  report('PASS', 'core modules load', 'circuit, engine, capabilities, workflows, watchers, locks, perception, ack, perf, wake, clickfast')
 } catch (e) {
   report('FAIL', 'core modules load', e.message)
 }

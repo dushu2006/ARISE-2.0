@@ -53,7 +53,11 @@ live inside the encrypted `settings` value).
    choose personality, verbosity, Windows voice (or provider voice mode),
    and voice-fallback policy (recommended: “Show the problem — never
    switch voice”).
-3. Test speech (button) and Test recognition (never runs a command).
+3. Test speech (button), Test recognition (never runs a command), and
+   **Test wake word** — say “ARISE” (optionally followed by a command);
+   the panel shows the recognizer’s actual detections and the true wake
+   state. “Wake word armed” appears only while the local listener is
+   running; any startup failure shows its classified reason there.
 4. Offline mode is on by default: enable online access + add profiles in
    AI & models only for cloud features; add a Gemini Live key only for
    Live mode.
@@ -65,9 +69,19 @@ live inside the encrypted `settings` value).
 
 ## Troubleshooting essentials
 
-- Wake word silent → check speech pack, microphone privacy, chosen mic.
+- Wake word silent → open Settings → Speech input and read the wake
+  status line (it names the recognizer language and the failure reason),
+  then check the speech pack, microphone privacy, and note that wake
+  uses the Windows default input device even when a different command
+  microphone is selected. Unmute the microphone if it was muted — wake
+  pauses while muted and rearms on unmute.
 - “Windows speech is unavailable” → install the English speech pack or
   configure Whisper.
+- Slow clicks → run `$env:ARISE_WINDOWS_CLICK_CHECK='1'; npm run
+  test:windows` to measure the local UIA click path on this machine, and
+  quote the `click.*` stages from the in-app perf snapshot for real
+  voice-to-click numbers. With “Allow desktop actions without asking”
+  off, each click still waits for your approval by design.
 - Provider 503/auth errors → read the classified message; wait out the
   cooldown or fix the key/model; local commands keep working.
 - App not found → Apps tab → Rescan, or register its `.exe` under an alias.

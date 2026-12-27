@@ -27,7 +27,7 @@ const defaults = {
   speechMuted: false,
   voice: '',
   rate: 1,
-  wake: false,
+  wake: true,
   microphone: '',
   reviewSpeech: false,
   quickLaunch: true,

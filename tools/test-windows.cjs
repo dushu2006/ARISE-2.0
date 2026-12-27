@@ -71,7 +71,9 @@ async function main() {
       'UI Automation access', 'Screen capture', 'Clipboard write+restore',
       'Background execution + cancellation', 'Sleep/resume recovery', 'App shutdown cleanliness',
       'Window enumeration identity fields', 'Calculator close-target identity (read-only)',
-      'Chrome close-target identity (read-only)', 'Replay guard harmless-window Alt+F4 check'
+      'Chrome close-target identity (read-only)', 'Replay guard harmless-window Alt+F4 check',
+      'Wake recognizer startup + language', 'Interactive wake-word detection',
+      'Local UIA click latency (harmless window)'
     ]) record('windows', name, 'BLOCKED', BLOCKED_OFFWIN)
   } else {
     // PowerShell availability + script parse (real parser, every shipped .ps1)
@@ -205,6 +207,98 @@ async function main() {
         replay.timeout ? 'exceeded 120s (needs interactive desktop?)' :
           replay.error || !marker ? 'exit ' + replay.code + ', marker ' + (marker ? 'present' : 'missing') :
           'one Alt+F4 executed; sentinel temp window received no input')
+    }
+
+    // Wake recognizer startup: spawn the production listen.ps1 exactly as
+    // Voice does, require its INFO + READY lines (language, recognizer and
+    // input device), then stop it. This proves the listener starts; it
+    // does not claim a spoken detection.
+    async function wakeProbe(interactive, timeoutMs) {
+      const encoded = Buffer.from(fs.readFileSync(path.join(root, 'app/listen.ps1'), 'utf8'), 'utf16le').toString('base64')
+      return new Promise(resolve => {
+        let out = '', err = '', done = false
+        const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded], {
+          windowsHide: true,
+          env: {
+            ...process.env,
+            ARISE_LISTEN: 'wake',
+            ARISE_LOCALE: process.env.ARISE_LOCALE || 'en-US',
+            ARISE_WAKE_TEST: interactive ? '1' : '0'
+          }
+        })
+        const finish = result => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          try { child.kill() } catch {}
+          resolve({ ...result, out, err })
+        }
+        const timer = setTimeout(() => finish({ timeout: true }), timeoutMs)
+        child.stdout?.on('data', d => {
+          out = (out + String(d)).slice(-20000)
+          const infoMatch = /INFO\t(\{.*\})/.exec(out)
+          let info = null
+          try { info = infoMatch ? JSON.parse(infoMatch[1]) : null } catch {}
+          const ready = /(^|\n)READY(\r?\n|$)/.test(out)
+          const awake = /(^|\n)AWAKE(?:\t([^\r\n]*))?/.test(out)
+          if (interactive && awake) finish({ awake: true, ready, info })
+          else if (!interactive && ready) finish({ ready: true, info })
+        })
+        child.stderr?.on('data', d => { err = (err + String(d)).slice(-8000) })
+        child.on('error', e => finish({ error: e.message }))
+        child.on('close', code => finish({ code }))
+      })
+    }
+    try {
+      const probe = await wakeProbe(false, 15000)
+      record('windows', 'Wake recognizer startup + language',
+        probe.ready && probe.info ? 'PASS' : 'FAIL',
+        probe.info ? 'culture=' + probe.info.culture + ', recognizer=' + probe.info.recognizer + ', input=' + probe.info.input :
+          probe.timeout ? 'no READY within 15s' : String(probe.error || probe.err || ('exit ' + probe.code)).trim().slice(0, 200))
+    } catch (e) {
+      record('windows', 'Wake recognizer startup + language', 'FAIL', String(e.message || e).slice(0, 200))
+    }
+    if (process.env.ARISE_INTERACTIVE_WAKE_CHECK !== '1') {
+      record('windows', 'Interactive wake-word detection', 'BLOCKED',
+        'opt-in: set ARISE_INTERACTIVE_WAKE_CHECK=1 and say “ARISE” (optionally with a command) within 60s')
+    } else {
+      console.log('Wake check: say “ARISE” now (optionally followed by a command) — listening locally for up to 60s…')
+      const det = await wakeProbe(true, 60000)
+      record('windows', 'Interactive wake-word detection',
+        det.awake ? 'PASS' : det.timeout ? 'BLOCKED' : 'FAIL',
+        det.awake ? 'wake detected locally' : det.timeout ? 'no wake phrase heard within 60s' :
+          String(det.error || det.err || ('exit ' + det.code)).trim().slice(0, 200))
+    }
+
+    // Local UIA click latency on a harmless window (opt-in Electron smoke):
+    // opens Settings and invokes its Home sidebar control through the
+    // accessibility fast path. Marker carries the measured milliseconds.
+    if (process.env.ARISE_WINDOWS_CLICK_CHECK !== '1') {
+      record('windows', 'Local UIA click latency (harmless window)', 'BLOCKED',
+        'opt-in: set ARISE_WINDOWS_CLICK_CHECK=1 before running (opens Settings, clicks Home, closes it)')
+    } else if (typeof electronExe !== 'string' || !fs.existsSync(electronExe)) {
+      record('windows', 'Local UIA click latency (harmless window)', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
+    } else {
+      const clickRun = await new Promise(res => {
+        const child = spawn(electronExe, ['.', '--smoke'], {
+          cwd: root, windowsHide: true,
+          env: { ...process.env, ARISE_WINDOWS_CLICK_CHECK: '1' }
+        })
+        let out = '', done = false
+        const timer = setTimeout(() => {
+          if (!done) { done = true; try { child.kill() } catch {} res({ timeout: true, out }) }
+        }, 120000)
+        child.stdout?.on('data', d => { out = (out + String(d)).slice(-20000) })
+        child.stderr?.on('data', d => { out = (out + String(d)).slice(-20000) })
+        child.on('error', err => { if (!done) { done = true; clearTimeout(timer); res({ error: err.message, out }) } })
+        child.on('exit', code => { if (!done) { done = true; clearTimeout(timer); res({ code, out }) } })
+      })
+      const marker = /ARISE_CHECK local UIA click harmless window: Settings Home invoked in (\d+)ms/.exec(clickRun.out || '')
+      record('windows', 'Local UIA click latency (harmless window)',
+        clickRun.timeout ? 'BLOCKED' : clickRun.error || clickRun.code !== 0 ? 'FAIL' : marker ? 'PASS' : 'FAIL',
+        clickRun.timeout ? 'exceeded 120s (needs interactive desktop?)' :
+          clickRun.error || !marker ? 'exit ' + clickRun.code + ', marker missing' :
+          'Settings Home invoked via local UIA in ' + marker[1] + 'ms (click run only, window open excluded)')
     }
 
     // Requires a live interactive Electron session to do safely; the smoke

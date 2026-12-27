@@ -85,7 +85,14 @@ function ps(name, input = {}, signal, timeout = 18000) {
       Buffer.from(source, 'utf8').toString('base64') + '\n'
     )
     child.on('close', code => {
-      if (code !== 0) return reject(Error(psError(err)))
+      if (code !== 0) {
+        const failure = Error(psError(err))
+        failure.stderr = err
+        failure.stdout = out
+        failure.code = code
+        if (/ARISE_UIA_INVOKING/.test(err)) failure.uiaUncertain = true
+        return reject(failure)
+      }
       try {
         resolve(JSON.parse(out.replace(/^\uFEFF/, '').trim()))
       } catch {
@@ -681,6 +688,186 @@ function desktop(electron) {
       return { text: '', lines: [], width: 0, height: 0, engine: 'windows-media-ocr', error: String(e?.message || e) }
     }
   }
+  // --- Persistent accessibility worker -----------------------------------
+  // One PowerShell process hosts the UIA client for label/ordinal/point
+  // clicks, so repeated clicks do not pay PowerShell + assembly startup
+  // per lookup. Requests are serialized (one in flight); every request
+  // still re-resolves its target by runtime id inside access.ps1, so the
+  // reused process never acts on a stale element. If the worker is
+  // unavailable before any invocation marker, dispatch falls back to the
+  // one-shot ps() transport for the same access.ps1 click operation.
+  const accessCache = new AccessClickCache(1000)
+  let accessWorker = null
+  function accessWorkerBootstrap() {
+    const source = fs.readFileSync(path.join(__dirname, 'access.ps1'), 'utf8').replace(/^\uFEFF/, '')
+    const bootstrap = [
+      "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
+      "$ErrorActionPreference='Stop'",
+      "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,WindowsBase",
+      "$accessSource=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadLine()))",
+      "[Console]::Out.WriteLine('READY')",
+      "[Console]::Out.Flush()",
+      "while($true){",
+      " $line=[Console]::In.ReadLine()",
+      " if($null -eq $line){break}",
+      " try { $q=$line|ConvertFrom-Json; & ([ScriptBlock]::Create($accessSource)) } catch { $msg='Accessibility lookup failed.'; try{$msg=$_.Exception.Message}catch{}; [Console]::Out.WriteLine((@{error=$msg}|ConvertTo-Json -Compress)) }",
+      " [Console]::Out.Flush()",
+      "}"
+    ].join('\n')
+    return { encoded: Buffer.from(bootstrap, 'utf16le').toString('base64'), source }
+  }
+  function terminateAccessWorker(worker) {
+    if (!worker) return
+    worker.dead = true
+    if (accessWorker === worker) accessWorker = null
+    try { worker.child.stdin.end() } catch {}
+    try { worker.child.kill() } catch {}
+  }
+  function ensureAccessWorker() {
+    if (accessWorker && !accessWorker.dead) return accessWorker
+    const { encoded, source } = accessWorkerBootstrap()
+    const child = spawn(exe(), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded], {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    const worker = {
+      child, dead: false, invoking: false, pending: null, buffer: '', chain: Promise.resolve()
+    }
+    worker.readyPromise = new Promise((resolve, reject) => { worker._readyResolve = resolve; worker._readyReject = reject })
+    accessWorker = worker
+    const settleFromLine = line => {
+      if (line === 'READY') { worker._readyResolve?.(worker); return }
+      const pending = worker.pending
+      if (!pending) return
+      worker.pending = null
+      clearTimeout(pending.timer)
+      worker.invoking = false
+      try {
+        const parsed = JSON.parse(line.replace(/^\uFEFF/, ''))
+        if (parsed && typeof parsed === 'object' && 'error' in parsed && !('invoked' in parsed) && !('point' in parsed)) {
+          const e = Error(String(parsed.error || 'Accessibility lookup failed.'))
+          e.fromAccessWorker = true
+          pending.reject(e)
+        } else pending.resolve(parsed)
+      } catch {
+        pending.reject(Error('Windows returned no readable result.'))
+      }
+    }
+    child.stdout.setEncoding('utf8')
+    child.stdout.on('data', chunk => {
+      worker.buffer += chunk
+      let idx
+      while ((idx = worker.buffer.indexOf('\n')) >= 0) {
+        const line = worker.buffer.slice(0, idx).trim()
+        worker.buffer = worker.buffer.slice(idx + 1)
+        if (line) settleFromLine(line)
+      }
+    })
+    child.stderr.setEncoding('utf8')
+    child.stderr.on('data', chunk => {
+      if (/ARISE_UIA_INVOKING/.test(String(chunk))) {
+        worker.invoking = true
+        if (worker.pending) worker.pending.invoking = true
+      }
+    })
+    const die = err => {
+      if (worker.dead) return
+      worker.dead = true
+      if (accessWorker === worker) accessWorker = null
+      const failure = err instanceof Error ? err : Error('Accessibility worker unavailable.')
+      if (worker.pending?.invoking || worker.invoking) {
+        failure.uiaUncertain = true
+        failure.message = 'UIA invocation outcome is uncertain because the accessibility worker stopped during invocation. Nothing was repeated.'
+      } else failure.workerUnavailable = true
+      worker._readyReject?.(failure)
+      const pending = worker.pending
+      worker.pending = null
+      if (pending) {
+        clearTimeout(pending.timer)
+        pending.reject(failure)
+      }
+    }
+    child.on('error', die)
+    child.on('close', code => die(Error('Accessibility worker exited (' + (code ?? 'signal') + ').')))
+    try { child.stdin.on('error', () => {}) } catch {}
+    try { child.stdin.write(Buffer.from(source, 'utf8').toString('base64') + '\n') } catch (e) { die(e) }
+    return worker
+  }
+  async function accessClickViaWorker(input, signal, timeoutMs = 9000) {
+    const worker = ensureAccessWorker()
+    await worker.readyPromise
+    return new Promise((resolve, reject) => {
+      const run = () => {
+        if (worker.dead || accessWorker !== worker) {
+          const e = Error('Accessibility worker unavailable.')
+          e.workerUnavailable = true
+          return reject(e)
+        }
+        if (signal?.aborted) return reject(Error('Stopped. Completed actions were not reversed.'))
+        let onAbort = null
+        const pending = {
+          invoking: worker.invoking,
+          timer: null,
+          resolve: value => { signal?.removeEventListener?.('abort', onAbort); resolve(value) },
+          reject: err => { signal?.removeEventListener?.('abort', onAbort); reject(err) }
+        }
+        onAbort = () => {
+          if (worker.pending !== pending) return
+          worker.pending = null
+          clearTimeout(pending.timer)
+          terminateAccessWorker(worker)
+          const e = Error('UIA invocation outcome is uncertain because the accessibility worker stopped during invocation. Nothing was repeated.')
+          e.uiaUncertain = true
+          pending.reject(e)
+        }
+        signal?.addEventListener?.('abort', onAbort, { once: true })
+        pending.timer = setTimeout(() => {
+          if (worker.pending !== pending) return
+          worker.pending = null
+          terminateAccessWorker(worker)
+          if (pending.invoking || worker.invoking) {
+            const e = Error('UIA invocation outcome is uncertain because the accessibility worker timed out during invocation. Nothing was repeated.')
+            e.uiaUncertain = true
+            pending.reject(e)
+          } else {
+            const e = Error('Accessibility worker timed out before invocation.')
+            e.workerUnavailable = true
+            pending.reject(e)
+          }
+        }, timeoutMs)
+        worker.pending = pending
+        try {
+          worker.child.stdin.write(JSON.stringify(input) + '\n')
+        } catch {
+          worker.pending = null
+          clearTimeout(pending.timer)
+          terminateAccessWorker(worker)
+          const e = Error('Accessibility worker unavailable.')
+          e.workerUnavailable = true
+          pending.reject(e)
+        }
+      }
+      worker.chain = worker.chain.then(run, run)
+    })
+  }
+  async function accessClick(input, signal) {
+    try {
+      return await accessClickViaWorker(input, signal)
+    } catch (e) {
+      if (e?.workerUnavailable && !isUncertainInvocation(e))
+        return ps('access', input, signal, 10000)
+      throw e
+    }
+  }
+  function closeAccessWorker() {
+    const worker = accessWorker
+    accessWorker = null
+    if (!worker) return
+    worker.dead = true
+    try { worker.child.stdin.end() } catch {}
+    try { worker.child.kill() } catch {}
+  }
+
   async function ocrCapture(t, signal, display = 'active') {
     const regionDip = t ? bounds(t.handle) : null
     const frame = await capture(t, signal, display, regionDip ? { regionDip } : {})
@@ -735,13 +922,18 @@ function desktop(electron) {
       const button = isObj && value.button === 'right' ? 'right' : 'left'
       const count = isObj && value.count === 2 ? 2 : 1
       const label = typeof value === 'string' ? value : isObj ? value.label : null
+      const ordinal = isObj && Number.isInteger(value.ordinal) ? value.ordinal : 0
+      const noun = isObj && typeof value.noun === 'string' ? value.noun : ''
       const useCursor = !!(isObj && value.cursor)
       const hasCoords = !!(isObj && Number.isFinite(value.x) && Number.isFinite(value.y))
+      const invokeViaUia = action === 'click' && shouldInvokeViaUia(value)
+      const timings = step._clickTimings ||= {}
+      const dispatchStartedAt = performance.now()
+      const cacheKey = cacheKeyFor(t, label, ordinal, noun)
+      let accessResult = null
+      let usedFallbackLocate = false
       let p
-      if (useCursor) {
-        p = input.cursorPos?.() || screen.dipToScreenPoint(screen.getCursorScreenPoint())
-        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) throw Error('Could not read the current pointer position.')
-      } else if (hasCoords) {
+      if (hasCoords) {
         p = { x: Math.round(value.x), y: Math.round(value.y) }
         const b = screen.getDisplayNearestPoint(screen.screenToDipPoint(p)).bounds
         const min = screen.dipToScreenPoint({ x: b.x, y: b.y })
@@ -749,15 +941,120 @@ function desktop(electron) {
         if (p.x < min.x || p.x >= max.x || p.y < min.y || p.y >= max.y)
           throw Error('Coordinates are outside the display bounds.')
       } else {
+        // Local accessibility fast path: one worker request resolves the
+        // control, re-resolves it by runtime id, verifies foreground
+        // identity, and invokes it when a pattern exists. No screenshot,
+        // OCR or cloud call is involved unless this lookup cannot
+        // identify the target reliably.
+        const cursorPoint = useCursor
+          ? (input.cursorPos?.() || screen.dipToScreenPoint(screen.getCursorScreenPoint()))
+          : null
+        if (useCursor && (!cursorPoint || !Number.isFinite(cursorPoint.x) || !Number.isFinite(cursorPoint.y)))
+          throw Error('Could not read the current pointer position.')
+        const accessInput = {
+          ...t,
+          op: 'click',
+          mode: useCursor ? 'point' : ordinal ? 'ordinal' : 'label',
+          label: label || '',
+          ordinal,
+          noun,
+          invoke: invokeViaUia,
+          ...(cursorPoint ? { x: Math.round(cursorPoint.x), y: Math.round(cursorPoint.y) } : {})
+        }
+        const accessStartedAt = performance.now()
+        let accessError = null
         try {
-          p = await ps('access', {
-            ...t,
-            op: 'find',
-            label
-          }, signal)
+          accessResult = await accessClick(accessInput, signal)
         } catch (e) {
-          if (step.fallbackLocate) p = await step.fallbackLocate(e)
-          else throw e
+          accessError = e
+        }
+        timings['click.uia-resolve'] = Math.round(performance.now() - accessStartedAt)
+        if (accessResult?.uncertain || isUncertainInvocation(accessError))
+          throw Error('UIA invocation outcome is uncertain, so nothing was repeated. Check the window before trying again.')
+        if (accessError) {
+          // Ambiguity and target changes are safety stops, not invites to
+          // guess with OCR/cloud coordinates.
+          if (isAmbiguousAccessError(accessError))
+            throw Error('That target matches multiple controls. Be more specific — nothing was clicked.')
+          if (isTargetChangedError(accessError)) throw accessError
+          if (useCursor) p = cursorPoint
+          else if (step.fallbackLocate) {
+            p = await step.fallbackLocate(accessError)
+            usedFallbackLocate = true
+          } else throw accessError
+        } else if (accessResult?.invoked) {
+          timings['click.uia-invoke'] = timings['click.uia-resolve']
+          timings['click.local-total'] = Math.round(performance.now() - dispatchStartedAt)
+          const invokedPoint = accessResult.point
+          if (!invokedPoint || !Number.isFinite(invokedPoint.x) || !Number.isFinite(invokedPoint.y))
+            throw Error('Click outcome could not be verified at the target. Nothing was repeated.')
+          accessCache.set(cacheKey, accessResult)
+          const invokedDip = screen.screenToDipPoint({
+            x: Math.round(invokedPoint.x),
+            y: Math.round(invokedPoint.y)
+          })
+          spark({
+            x: invokedDip.x,
+            y: invokedDip.y,
+            bounds: screen.getDisplayNearestPoint(invokedDip).bounds,
+            action,
+            phase: 'click',
+            method: accessResult.method || 'uia'
+          })
+          const kind = 'Click'
+          return kind + ' sent.'
+        } else {
+          p = accessResult?.point || null
+          if (!p && useCursor) p = cursorPoint
+          if (!p && step.fallbackLocate) {
+            // The worker could not name a point (e.g. no element under the
+            // pointer): only now may the authorized OCR/vision fallback run.
+            p = await step.fallbackLocate(Error('No visible control with that label.'))
+            usedFallbackLocate = true
+          }
+          if (p) accessCache.set(cacheKey, accessResult)
+        }
+        // If the window moved after resolution, re-resolve once in the
+        // same worker instead of clicking stale coordinates.
+        if (p && accessResult?.window?.rect && !usedFallbackLocate) {
+          try {
+            const nowRect = screen.dipToScreenRect(null, bounds(t.handle))
+            const wr = accessResult.window.rect
+            if (Math.abs(nowRect.x - wr.x) > 3 || Math.abs(nowRect.y - wr.y) > 3 ||
+                Math.abs(nowRect.width - wr.width) > 3 || Math.abs(nowRect.height - wr.height) > 3) {
+              const refreshed = await accessClick(accessInput, signal)
+              if (refreshed?.uncertain || isUncertainInvocation(refreshed))
+                throw Error('UIA invocation outcome is uncertain, so nothing was repeated. Check the window before trying again.')
+              if (refreshed?.invoked) {
+                timings['click.uia-invoke'] = timings['click.uia-resolve']
+                timings['click.local-total'] = Math.round(performance.now() - dispatchStartedAt)
+                const refreshedDip = screen.screenToDipPoint({
+                  x: Math.round(refreshed.point.x),
+                  y: Math.round(refreshed.point.y)
+                })
+                spark({
+                  x: refreshedDip.x,
+                  y: refreshedDip.y,
+                  bounds: screen.getDisplayNearestPoint(refreshedDip).bounds,
+                  action,
+                  phase: 'click',
+                  method: refreshed.method || 'uia'
+                })
+                accessCache.set(cacheKey, refreshed)
+                return 'Click sent.'
+              }
+              if (!refreshed?.point) throw Error('The target changed before the click, so nothing was clicked.')
+              accessResult = refreshed
+              accessCache.set(cacheKey, refreshed)
+              p = refreshed.point
+            }
+          } catch (e) {
+            if (isUncertainInvocation(e)) throw e
+            if (/target changed|no longer foreground/i.test(String(e?.message || ''))) throw e
+            // A failed refresh leaves the original fresh point usable only
+            // if the window identity check below still passes; otherwise
+            // the shared check throws before any click.
+          }
         }
       }
       check(t, signal)
@@ -800,16 +1097,16 @@ function desktop(electron) {
         // click is sent: no await separates this check from SendInput.
         check(t, signal)
         const previous = useCursor ? null : input.cursorPos?.()
+        const mouseStartedAt = performance.now()
         input.click(point, button, count)
+        timings['click.mouse-dispatch'] = Math.round(performance.now() - mouseStartedAt)
+        timings['click.local-total'] = Math.round(performance.now() - dispatchStartedAt)
         spark({
           x: dip.x,
           y: dip.y,
           bounds: displayBounds,
           action,
           phase: 'click'
-        })
-        await wait(16, null, {
-          signal
         })
         if (previous && Number.isFinite(previous.x) && Number.isFinite(previous.y)) {
           try {
@@ -929,6 +1226,8 @@ function desktop(electron) {
     ocr,
     ocrCapture,
     check,
+    closeAccessWorker,
+    invalidateAccessCache: () => accessCache.invalidate(),
     apps: () => catalog,
     clipboard
   }

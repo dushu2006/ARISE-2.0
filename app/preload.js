@@ -6,7 +6,7 @@ const {
 const allowed = new Set(['get', 'newChat', 'command', 'stop', 'pause', 'listen', 'silence', 'save', 'profile', 'discover','synthesize',
   'removeProfile', 'chooseProfile', 'testProfile', 'scan', 'register', 'removeApp', 'bindings', 'skill',
   'dropSkill', 'cancelTimer', 'forget', 'workspace', 'folder', 'hide', 'show', 'expand', 'move', 'speaking',
-  'inputReady', 'testInput', 'stopInput', 'audio', 'audioError', 'openSource', 'trayIcon', 'liveKey', 'quit', 'smoke', 'clear', 'pin'
+  'inputReady', 'testInput', 'stopInput', 'testWake', 'stopWakeTest', 'deviceChange', 'audio', 'audioError', 'openSource', 'trayIcon', 'liveKey', 'quit', 'smoke', 'clear', 'pin'
 ])
 // Exactly one listener per channel, however often the UI re-registers:
 // a second registration would deliver every event (commands, answers,

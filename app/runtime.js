@@ -533,7 +533,7 @@ class Runtime {
         const muted = first.action === 'mic-mute'
         try { hooks.setMicMuted?.(muted) } catch {}
         this.emit('control', first.action)
-        return muted ? 'Microphone muted. Wake word and speaker are unchanged.' : 'Microphone unmuted.'
+        return muted ? 'Microphone muted. The wake word is paused until you unmute the microphone.' : 'Microphone unmuted. The wake word is rearmed.'
       }
       case 'cancel-task': {
         let job = null
@@ -592,6 +592,7 @@ class Runtime {
       commands: [],
       steps: [],
       unsafe: false,
+      startedAt: performance.now(),
       trace: {
         sessionId: options.sessionId || null,
         utteranceId: options.utteranceId || null,
@@ -606,6 +607,7 @@ class Runtime {
     }
     this.jobs.set(j.id, j)
     this.perf?.beginTrace(j.id, { source, cold: (this.perf?.traces().length || 0) < 3, ...j.trace })
+    if (Number.isFinite(options.finalizedAt)) this.perf?.mark('voice.finalized-to-task', performance.now() - options.finalizedAt)
     this.emit('trace', {
       ...j.trace, taskId: j.id, outcome: 'started',
       target: t ? { handle: t.handle || 0, pid: t.pid || 0, exe: t.exe || '', title: t.title || '' } : null
@@ -1071,6 +1073,8 @@ class Runtime {
     }
   }
   async _performOnce(j, step, mode) {
+    if (j.startedAt) this.perf?.mark('intent.dispatch', performance.now() - j.startedAt)
+    this.perf?.stage(j.id, 'dispatch')
     this.perf?.stage(j.id, 'planned') // first dispatch: plan became action
     await this.gate(j)
     const {
@@ -1231,7 +1235,16 @@ class Runtime {
             }
           }
         }
-        const msg = await this.win.dispatch(t, step, signal, p => this.emit('spark', p))
+        if (j.startedAt) this.perf?.mark('click.window-resolution', performance.now() - j.startedAt)
+        this.perf?.stage(j.id, 'targetVerified')
+        const msg = await this.win.dispatch(t, step, signal, p => {
+          if (p?.phase === 'click') this.perf?.stage(j.id, 'clickDispatched')
+          else if (p?.phase === 'move') this.perf?.stage(j.id, 'pointShown')
+          this.emit('spark', p)
+        })
+        for (const [name, ms] of Object.entries(step._clickTimings || {}))
+          this.perf?.mark(name, ms)
+        this.perf?.stage(j.id, 'postVerified')
         if (['click', 'keys'].includes(a) && dangerous.test(j.goal)) j.unsafe = true
         return msg
       } finally {

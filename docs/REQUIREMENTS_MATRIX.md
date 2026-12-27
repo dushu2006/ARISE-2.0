@@ -113,3 +113,42 @@ with all call ids answered; suite 271/271 simulated. Opt-in harmless-
 window check (`ARISE_WINDOWS_REPLAY_CHECK=1`) in the Windows verifier is
 BLOCKED until run interactively on the laptop. See
 `docs/REPLAY_FIX_REPORT.md`.
+
+## Pass-6 addendum (2026-12-27, wake reliability + click latency)
+
+Wake: observable local state machine (`app/wake.js`: disabled, starting,
+listening, detected, instruction, recovering, unavailable) replacing the
+pre-READY `mic==='wake'` claim; “Wake word armed” only after the helper’s
+READY. The helper (`app/listen.ps1`) now reports INFO (culture,
+recognizer, Windows-default input), loads wake+wildcard and dictation
+grammars best-effort, lowers the confidence threshold (0.50 bare / 0.40
+with trailing text), and returns trailing same-utterance commands
+(`AWAKE\t<text>`) which Voice runs as a proven user-transcript intent
+instead of dropping them. Bounded recovery (0.5s/1s/2s, then
+unavailable) with classified, Settings-visible reasons; wake defaults on
+(explicit saved off still persists); microphone mute stops the
+recognizer, speaker mute/playback only pauses it; suspend/resume, lock/
+unlock and device-change rearm wake; duplicate detections are
+generation-guarded to one session. Settings gained a safe Test wake word
+mode (HEARD lines, nothing executed).
+
+Click: new one-request UIA `click` op in `app/access.ps1` served by a
+persistent PowerShell worker in `app/windows.js` — resolve, re-resolve
+by runtime id, foreground/identity verification, then pattern invoke
+(Invoke/SelectionItem/Toggle) or a verified point for pointer input.
+Removed two-spawn lookup + fixed 260ms/16ms waits; moved-window
+re-resolution replaces stale coordinates; ambiguous or changed targets
+stop for clarification; post-invocation uncertainty (stderr marker)
+never falls back to a second click. Router adds ordinal (“first
+result”) and pointer-context (“this button”) clicks. Pass-5 intent
+budgets/effect claims unchanged: one user intent ⇒ at most one click,
+cloud fallback only after a local miss and only on authorised paths.
+New perf stages (`click.uia-resolve`, `click.local-total`,
+`wake.detected-to-listening`, …) record on-device P50/P95 once measured.
+
+Evidence: simulated suite 288/288 (17 new pass-6 tests in
+`test/pass6.test.js`); Linux Windows checker PASS=1 BLOCKED=24
+NOT_IMPLEMENTED=1. New on-device gates (wake startup/language,
+interactive wake detection, harmless Settings UIA click latency) are
+BLOCKED until run on the laptop — no Windows speed target is claimed.
+See `docs/PASS6_WAKE_CLICK_REPORT.md`.

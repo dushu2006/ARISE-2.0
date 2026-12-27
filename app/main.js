@@ -273,6 +273,11 @@ function emit(event, data) {
       silent: true
     }).show()
   }
+  if (event === 'wakeState') {
+    if (data?.state === 'instruction' && data.detectedAt && rt?.perf)
+      rt.perf.mark('wake.detected-to-listening', Date.now() - data.detectedAt)
+    floating()
+  }
   if (event === 'mic') {
     if (!['off', 'wake'].includes(data)) hidden = false;
     floating()
@@ -401,6 +406,7 @@ function settings(values) {
       'announceProgress'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
+  if (typeof values.wake === 'boolean') next.wakeExplicit = true
   if (Number.isFinite(values.micSensitivity)) next.micSensitivity = Math.min(2, Math.max(.5, values.micSensitivity))
   if (['visual', 'local'].includes(values.voiceFallback)) next.voiceFallback = values.voiceFallback
   else if ('voiceFallback' in values) next.voiceFallback = 'visual'
@@ -465,7 +471,8 @@ async function ipc(event, key, value) {
     case 'get':
       return isOrb ? {
         config: store.public(),
-        mode: voice.mode
+        mode: voice.mode,
+        wake: voice.wakeSnapshot ? voice.wakeSnapshot() : null
       } : snapshot()
     case 'newChat':
       if (rt.jobs.size) throw Error('Finish or stop current tasks first.');
@@ -512,6 +519,15 @@ async function ipc(event, key, value) {
     case 'testInput':
       send(home, 'audioInterrupt')
       voice.listen('test')
+      return
+    case 'testWake':
+      voice.testWake()
+      return
+    case 'stopWakeTest':
+      voice.stopWakeTest()
+      return
+    case 'deviceChange':
+      if (voice.mode === 'off') voice.resumeWake('microphone changed')
       return
     case 'inputReady':
       return voice.readyInput(value.id, value.mode)
@@ -875,6 +891,37 @@ async function smokeTest() {
       try { fs.rmSync(dir, { recursive: true, force: true }) } catch {}
     }
   }
+  // Opt-in harmless-window click check (ARISE_WINDOWS_CLICK_CHECK=1):
+  // opens Settings, clicks its sidebar "Home" control through the local
+  // UIA fast path, and closes only the Settings window this check opened.
+  // No screenshot/OCR/cloud fallback is configured in the smoke store, so
+  // a pass proves the accessibility path itself resolved and invoked.
+  if (process.env.ARISE_WINDOWS_CLICK_CHECK === '1') {
+    const waitMs = ms => new Promise(r => setTimeout(r, ms))
+    const probeRt = new Runtime({ store, emit, win, ask: async () => true, external: async () => {} })
+    let settingsTarget = null
+    try {
+      await probeRt.run('open settings', 'direct', null, null, {
+        intentId: 'click-check:open-settings', intentProvenance: 'user-transcript', sessionId: 'click-check'
+      })
+      for (let i = 0; i < 60; i++) {
+        const t = win.target()
+        if (t && (/^SystemSettings\.exe$/i.test(t.exe || '') ||
+          (/^ApplicationFrameHost\.exe$/i.test(t.exe || '') && t.title === 'Settings'))) { settingsTarget = t; break }
+        await waitMs(150)
+      }
+      if (!settingsTarget) throw Error('temporary Settings window did not appear for the click check')
+      const startedAt = performance.now()
+      const clicked = await probeRt.run('click Home', 'direct', null, null, {
+        intentId: 'click-check:home', intentProvenance: 'user-transcript', sessionId: 'click-check'
+      })
+      const elapsed = Math.round(performance.now() - startedAt)
+      assert.match(clicked, /Click sent\./)
+      console.log('ARISE_CHECK local UIA click harmless window: Settings Home invoked in ' + elapsed + 'ms')
+    } finally {
+      if (settingsTarget) try { await win.closeApp('settings', new AbortController().signal, settingsTarget.handle) } catch {}
+    }
+  }
   if (process.env.GITHUB_ACTIONS === 'true' && !app.isPackaged) await require('../checks/editor')(win, base)
 }
 
@@ -1028,14 +1075,20 @@ function start() {
     dragPos = null;
     floating()
   })
-  screen.on('display-metrics-changed', () => floating())
+  screen.on('display-metrics-changed', () => {
+    win.invalidateAccessCache?.()
+    floating()
+  })
   powerMonitor.on('lock-screen', () => {
     rt.abort();
     voice.reset();
+    voice.suspendWake('screen locked');
     emit('silence');
     orb.hide()
   })
-  powerMonitor.on('unlock-screen', () => voice.idle(1000))
+  powerMonitor.on('unlock-screen', () => voice.resumeWake('screen unlocked'))
+  powerMonitor.on('suspend', () => voice.suspendWake('system sleep'))
+  powerMonitor.on('resume', () => voice.resumeWake('system resumed'))
 }
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
@@ -1048,6 +1101,7 @@ else {
     clearInterval(frontTick);
     rt?.abort();
     voice?.reset();
+    win?.closeAccessWorker?.();
     globalShortcut.unregisterAll()
   })
   app.on('quit', () => store?.close())

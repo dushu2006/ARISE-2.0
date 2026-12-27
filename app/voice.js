@@ -4,8 +4,15 @@ const {
 } = require('node:child_process')
 const {
   exe,
-  ps
+  ps,
+  psError
 } = require('./windows')
+const {
+  WakeStateMachine,
+  parseWakeLine,
+  classifyWakeError,
+  wakeRecoveryDelay
+} = require('./wake')
 const {
   createInterface
 } = require('node:readline')
@@ -92,7 +99,7 @@ function liveSetup(s) {
   }
 }
 class Voice {
-  constructor(store, send, run) {
+  constructor(store, send, run, options = {}) {
     Object.assign(this, {
       store,
       run
@@ -116,6 +123,42 @@ class Voice {
     this.waitingSpeech = false;
     this.lastVoiceAt = 0;
     this.epoch = 0
+    // Wake-word lifecycle: a dedicated local listener process with an
+    // observable state machine. `armed` becomes true only after READY.
+    this._spawnWake = options.spawnWake || spawn
+    this._wakeReadyTimeoutMs = options.wakeReadyTimeoutMs || 10000
+    this.wakeMachine = new WakeStateMachine()
+    this.wakeGeneration = 0
+    this.wakeChild = null
+    this.wakeTimer = null
+    this.wakeRetryTimer = null
+    this.wakeReadyTimer = null
+    this.wakeTesting = false
+    this._wakeHandledGeneration = 0
+    this._wakeFailedGeneration = 0
+  }
+  wakeSnapshot() {
+    return this.wakeMachine.snapshot()
+  }
+  _setWakeState(state, details = {}) {
+    const snapshot = this.wakeMachine.set(state, details)
+    try { this.send('wakeState', snapshot) } catch {}
+    this._trace('wake.state', { wakeState: state, armed: snapshot.armed, reason: snapshot.reason || undefined })
+    return snapshot
+  }
+  _wakeCanStart() {
+    let s
+    try { s = this.store.settings() } catch { return false }
+    return !!s?.wake && !this.speaking && !this.micMuted && !this.capture && !this.ws && !this.activeSession
+  }
+  _stopWakeProcess() {
+    this.wakeGeneration++
+    clearTimeout(this.wakeReadyTimer)
+    this.wakeReadyTimer = null
+    const child = this.wakeChild || this.child
+    this.wakeChild = null
+    if (this.child === child) this.child = null
+    if (child) { try { child.kill() } catch {} }
   }
   _noteAssistantOutput(value) {
     const text = typeof value === 'string' ? value : value?.text || ''
@@ -143,8 +186,9 @@ class Voice {
     clearTimeout(this.timer);
     clearTimeout(this.resumeTimer);
     clearTimeout(this.deadline)
-    this.child?.kill();
-    this.child = null
+    clearTimeout(this.wakeRetryTimer)
+    this.wakeRetryTimer = null
+    this._stopWakeProcess()
     this.ws?.terminate();
     this.ws = null;
     this.ready = false
@@ -156,27 +200,68 @@ class Voice {
   }
   idle(delay = 400) {
     this.reset()
-    if (this.store.settings().wake && !this.speaking) {
-      this.timer = setTimeout(() => this.listen('wake'), delay)
+    if (this._wakeCanStart()) {
+      this.timer = setTimeout(() => this._startWake(false), delay)
+    } else {
+      const s = this.store.settings()
+      this._setWakeState('disabled', {
+        test: false,
+        reason: !s?.wake ? 'turned off in Settings' : this.micMuted ? 'microphone muted' : this.speaking ? 'sound is playing' : 'another microphone session is active'
+      })
     }
   }
-  // Microphone mute is independent of speaker mute: captured audio is
-  // dropped before transcription/Live, while wake-word listening (a
-  // separate local process) and all task execution keep working.
+  // Microphone mute is respected by the wake listener: muting stops the
+  // local recognizer entirely (it must not keep listening). Speaker mute
+  // (speechMuted / quiet) is separate and never stops wake detection;
+  // unmuting the microphone rearms wake.
   setMicMuted(muted) {
     this.micMuted = !!muted
     this.send('micMute', this.micMuted)
+    if (this.micMuted) {
+      clearTimeout(this.wakeRetryTimer)
+      this.wakeRetryTimer = null
+      clearTimeout(this.timer)
+      this._stopWakeProcess()
+      if (!this.activeSession && !this.capture) this._setWakeState('disabled', { reason: 'microphone muted' })
+    } else if (!this.activeSession && !this.speaking) {
+      this.idle(250)
+    }
+  }
+  suspendWake(reason = 'system sleep') {
+    clearTimeout(this.wakeRetryTimer)
+    this.wakeRetryTimer = null
+    clearTimeout(this.timer)
+    this._stopWakeProcess()
+    if (!this.activeSession) this._setWakeState('recovering', { reason: reason + ' — wake will resume automatically' })
+  }
+  resumeWake(reason = 'device ready') {
+    if (this.activeSession || this.speaking || this.micMuted) return
+    this.wakeMachine.failures = 0
+    this.idle(350)
+    if (this.store.settings()?.wake) this._trace('wake.resume', { reason })
   }
   talk(on) {
     this.speaking = on
-    if (on) clearTimeout(this.resumeTimer)
-    if (this.mode === 'off' && on) clearTimeout(this.timer)
-    if (this.mode === 'wake' && on) this.reset()
-    if (this.mode === 'off' && !on) this.idle()
+    if (on) {
+      clearTimeout(this.resumeTimer)
+      clearTimeout(this.timer)
+      // Playback must never be captured as a wake word: stop the local
+      // recognizer while ARISE is speaking and rearm when playback ends.
+      if (this.wakeChild || ['starting', 'listening', 'recovering'].includes(this.wakeMachine.state)) {
+        clearTimeout(this.wakeRetryTimer)
+        this.wakeRetryTimer = null
+        this._stopWakeProcess()
+        if (!this.activeSession) this._setWakeState('disabled', { reason: 'sound is playing' })
+        if (['off', 'wake', 'starting'].includes(this.mode)) this.state('off')
+      }
+    }
     if (!on && this.activeSession && this.waitingSpeech) {
       this.waitingSpeech = false
       const id = this.epoch
       this.resumeTimer = setTimeout(() => this.continueListening(id), 350)
+    } else if (!on && this.mode === 'off' && !this.activeSession) {
+      // Playback ended: rearm wake (bounded, single listener).
+      this.idle()
     }
   }
   continueListening(id) {
@@ -196,67 +281,211 @@ class Voice {
     this.resumeTimer = setTimeout(() => this.continueListening(id), 150)
     return true
   }
+  _markWakeInstruction() {
+    const detectedAt = this.wakeMachine.detectedAt
+    if (detectedAt && this.mode !== 'off' && Date.now() - detectedAt < 30000)
+      this._setWakeState('instruction', { detectedAt, trailing: this.wakeMachine.trailing })
+  }
+  _startWake(test = false) {
+    if (!test && !this._wakeCanStart()) {
+      this._setWakeState('disabled', { reason: 'microphone session active or wake disabled' })
+      return false
+    }
+    if (this.wakeChild) return true // never open a second recognizer
+    const s = this.store.settings()
+    const generation = ++this.wakeGeneration
+    this.wakeTesting = !!test
+    this._setWakeState('starting', {
+      test,
+      reason: '',
+      locale: s.locale || '',
+      input: s.microphone ? 'Windows default audio device (command microphone selection is separate)' : 'Windows default audio device'
+    })
+    if (!test) this.state('starting')
+    let child
+    try {
+      child = this._spawnWake(exe(), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
+        script
+      ], {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+        env: {
+          ...process.env,
+          ARISE_LOCALE: s.locale,
+          ARISE_LISTEN: 'wake',
+          ARISE_WAKE_TEST: test ? '1' : '0'
+        }
+      })
+    } catch (e) {
+      this._wakeFailed(generation, classifyWakeError('', null, e), null)
+      return false
+    }
+    this.child = child
+    this.wakeChild = child
+    let stderrTail = ''
+    const failGeneration = (detail, code, err) => this._wakeFailed(generation, classifyWakeError(psError(detail || stderrTail), code, err), code)
+    child.on('error', err => failGeneration('', null, err))
+    if (child.stderr && typeof child.stderr.on === 'function') {
+      child.stderr.setEncoding?.('utf8')
+      child.stderr.on('data', chunk => { stderrTail = (stderrTail + String(chunk)).slice(-4000) })
+    } else child.stderr?.resume?.()
+    clearTimeout(this.wakeReadyTimer)
+    this.wakeReadyTimer = setTimeout(() => {
+      if (generation !== this.wakeGeneration || this._wakeHandledGeneration === generation) return
+      try { child.kill() } catch {}
+      failGeneration('Wake listener did not report READY in time.', null)
+    }, this._wakeReadyTimeoutMs)
+    createInterface({ input: child.stdout }).on('line', line => {
+      if (generation !== this.wakeGeneration) return
+      const parsed = parseWakeLine(line)
+      if (parsed.type === 'info') {
+        this.wakeMachine.locale = parsed.info.culture || this.wakeMachine.locale
+        this.wakeMachine.input = parsed.info.input || this.wakeMachine.input
+        return
+      }
+      if (parsed.type === 'ready') {
+        clearTimeout(this.wakeReadyTimer)
+        this.wakeReadyTimer = null
+        this._setWakeState('listening', {
+          test: !!test,
+          locale: this.wakeMachine.locale,
+          input: this.wakeMachine.input,
+          reason: ''
+        })
+        if (!test) this.state('wake')
+        return
+      }
+      if (parsed.type === 'heard') {
+        if (test) this.send('wakeTest', { detected: false, text: parsed.text, confidence: parsed.confidence })
+        return
+      }
+      if (parsed.type === 'awake') {
+        this._wakeDetected(generation, parsed.trailing || '')
+        return
+      }
+      if (parsed.type === 'error') failGeneration(parsed.message, null)
+    })
+    child.on('close', code => {
+      if (generation !== this.wakeGeneration || this._wakeHandledGeneration === generation ||
+        this._wakeFailedGeneration === generation) return
+      failGeneration('', code)
+    })
+    return true
+  }
+  _wakeFailed(generation, reason, code = null) {
+    if (generation !== this.wakeGeneration || this._wakeHandledGeneration === generation ||
+      this._wakeFailedGeneration === generation) return false
+    this._wakeFailedGeneration = generation
+    clearTimeout(this.wakeReadyTimer)
+    this.wakeReadyTimer = null
+    const wasTest = this.wakeTesting
+    if (this.wakeChild === this.child) { this.wakeChild = null; this.child = null }
+    this.wakeMachine.fail(reason)
+    const failures = this.wakeMachine.failures
+    const maxRetries = 3
+    if (!wasTest && this._wakeCanStart() && failures <= maxRetries) {
+      const delay = wakeRecoveryDelay(failures)
+      this._setWakeState('recovering', { reason: reason + ' Retrying in ' + delay + 'ms.' , lastError: reason, failureCount: failures })
+      if (this.mode === 'wake' || this.mode === 'starting') this.state('starting')
+      clearTimeout(this.wakeRetryTimer)
+      this.wakeRetryTimer = setTimeout(() => {
+        this.wakeRetryTimer = null
+        if (this._wakeCanStart()) this._startWake(false)
+      }, delay)
+    } else {
+      this._setWakeState('unavailable', { reason, lastError: reason, test: wasTest })
+      if (this.mode === 'wake' || this.mode === 'starting') this.state('off')
+      this.send('error', reason)
+    }
+    this._trace('wake.failed', { failures, code })
+    return true
+  }
+  _wakeDetected(generation, trailing = '') {
+    if (generation !== this.wakeGeneration || this._wakeHandledGeneration === generation) return false
+    // Exactly one instruction session per physical wake detection, even if
+    // the helper (or a duplicate line) reports AWAKE more than once.
+    this._wakeHandledGeneration = generation
+    clearTimeout(this.wakeReadyTimer)
+    this.wakeReadyTimer = null
+    const detectedAt = Date.now()
+    const wasTest = this.wakeTesting
+    this.wakeTesting = false
+    this._setWakeState('detected', { trailing, detectedAt, test: wasTest })
+    this.send('awake', { trailing, at: detectedAt })
+    this._trace('wake.detected', { trailingLength: trailing.trim().length })
+    if (wasTest) {
+      this._stopWakeProcess()
+      this._setWakeState('disabled', { reason: 'wake-word test complete', trailing, detectedAt, test: true })
+      this.send('wakeTest', { detected: true, trailing, text: trailing })
+      if (this.mode === 'starting') this.state('off')
+      return true
+    }
+    const command = String(trailing || '').trim()
+    this._stopWakeProcess()
+    if (command) {
+      // Same-utterance command: it is already a proven user instruction,
+      // so run it now and rearm wake shortly after instead of opening a
+      // capture and asking the user to repeat themselves.
+      this.reset()
+      this._setWakeState('instruction', { trailing: command, detectedAt })
+      const options = {
+        utteranceId: 'utt-wake-' + detectedAt,
+        sessionId: 'wake-' + generation,
+        intentProvenance: 'user-transcript',
+        finalizedAt: performance.now()
+      }
+      this._trace('wake.trailingCommand', { textLength: command.length })
+      void Promise.resolve(this.run(command, 'direct', null, options)).catch(() => {})
+      this.timer = setTimeout(() => this.idle(250), 400)
+      return true
+    }
+    this.timer = setTimeout(() => this.listen('command'), 30)
+    return true
+  }
+  testWake() {
+    this.reset()
+    this.testing = false
+    this._startWake(true)
+  }
+  stopWakeTest() {
+    const wasTest = this.wakeTesting || this.wakeMachine.test
+    this._stopWakeProcess()
+    this.wakeTesting = false
+    if (wasTest) this.idle(250)
+    else if (this.mode === 'starting') this.state('off')
+  }
   listen(which = 'command', keepSession = false) {
     this.reset(keepSession)
     const s = this.store.settings(),
       id = this.epoch
-    if(which==='command'&&s.modelMode==='realtime')return require('./realtime').realtime(this,s,id,liveSetup(s).setup)
-    if (which === 'command' && s.modelMode === 'live') return this.live(s, id)
-    if (which !== 'wake') {
-      this.testing = which === 'test'
-      if (which === 'command') {
-        this.activeSession = true
-        if (!keepSession) this.lastVoiceAt = Date.now()
-      }
-      this.capture = new AbortController()
-      this.state('starting')
-      this.send('capture', {
-        mode: whisper.engine(s)!=='windows' ? 'whisper' : 'command',
-        id,
-        microphone: s.microphone,
-        sensitivity: s.micSensitivity
-      })
+    if (which === 'command' && s.modelMode === 'realtime') {
+      const result = require('./realtime').realtime(this, s, id, liveSetup(s).setup)
+      this._markWakeInstruction()
+      return result
+    }
+    if (which === 'command' && s.modelMode === 'live') {
+      const result = this.live(s, id)
+      this._markWakeInstruction()
+      return result
+    }
+    if (which === 'wake') {
+      this._startWake(false)
       return
     }
-    const child = this.child = spawn(exe(), ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand',
-      script
-    ], {
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        ARISE_LOCALE: s.locale,
-        ARISE_LISTEN: which
-      }
-    })
-    this.state(which === 'wake' ? 'wake' : 'starting')
-    const fail = () => {
-      if (id === this.epoch) {
-        this.reset();
-        this.send('error',
-          'Windows speech is unavailable. Check your microphone and English speech pack or configure Whisper.'
-        )
-      }
+    this.testing = which === 'test'
+    if (which === 'command') {
+      this.activeSession = true
+      if (!keepSession) this.lastVoiceAt = Date.now()
     }
-    child.on('error', fail);
-    child.stderr.resume()
-    createInterface({
-      input: child.stdout
-    }).on('line', line => {
-      if (id !== this.epoch) return
-      if (line === 'READY') {
-        this.state(which);
-        return
-      }
-      if (line === 'AWAKE') {
-        this.reset();
-        this.send('awake')
-        this.timer = setTimeout(() => this.listen(), 130);
-        return
-      }
-
+    this.capture = new AbortController()
+    this.state('starting')
+    this.send('capture', {
+      mode: whisper.engine(s)!=='windows' ? 'whisper' : 'command',
+      id,
+      microphone: s.microphone,
+      sensitivity: s.micSensitivity
     })
-    child.on('close', fail)
+    if (which === 'command') this._markWakeInstruction()
   }
   async audio({
     id,
@@ -374,7 +603,7 @@ class Voice {
       return
     }
     this._lastFinal = { key: finalKey, epoch: id, at: now }
-    const options = { utteranceId: 'utt-' + id + '-' + (++this.utteranceSeq), sessionId: 'voice-' + id, intentProvenance: 'user-transcript' }
+    const options = { utteranceId: 'utt-' + id + '-' + (++this.utteranceSeq), sessionId: 'voice-' + id, intentProvenance: 'user-transcript', finalizedAt: performance.now() }
     this._trace('voice.final', { utteranceId: options.utteranceId, sessionId: options.sessionId, textHash: hashForTrace(text), textLength: text.trim().length, speaking: this.speaking, continuous })
     if (!continuous) {
       this.idle(1200)
@@ -400,6 +629,12 @@ class Voice {
   fail(msg) {
     this.reset();
     this.send('error', msg)
+    // A failed command capture (device unplugged, permission loss) must
+    // not leave wake permanently dead either: rearm through idle, whose
+    // startup retries are bounded by the wake state machine.
+    if (this._wakeCanStart()) this.timer = setTimeout(() => {
+      if (this.mode === 'off' && !this.activeSession && this._wakeCanStart()) this.idle(250)
+    }, 900)
   }
   transmit(data) {
     if (this.ws?.readyState === WebSocket.OPEN) {

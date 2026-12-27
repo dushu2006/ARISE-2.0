@@ -13,6 +13,7 @@ const { route } = require('../app/router')
 const { shouldAckOnStart } = require('../app/ack')
 const { defaults } = require('../app/store')
 const { Perf } = require('../app/perf')
+const { parseWakeText } = require('../app/wake')
 const { generalize, bindParams } = require('../app/workflows')
 const { BreakerRegistry } = require('../app/circuit')
 
@@ -36,9 +37,11 @@ function bench(label, fn, n = N) {
 console.log('ARISE bench —', os.platform(), os.arch(), 'Node', process.version,
   '| CPUs:', os.cpus().length, '| free mem:', Math.round(os.freemem() / 1048576), 'MB')
 for (const phrase of ['open calculator', 'open chrome', 'bring back the chrome window',
-  'search youtube for comedy videos', 'remind me in 5 minutes to stretch', 'system status'])
+  'search youtube for comedy videos', 'remind me in 5 minutes to stretch', 'system status',
+  'click Settings', 'click the first result', 'click this button', 'Arise, open Chrome'])
   bench(`route: ${phrase}`, () => route(phrase))
 bench('ack policy shouldAckOnStart', () => shouldAckOnStart(defaults, {}))
+bench('wake trailing-command parse', () => parseWakeText('Arise, open Chrome'), 1000)
 const wf = generalize('find me ar maps channel videos to watch', ['search ar maps channel'])
 bench('workflow bindParams', () => bindParams(wf, 'find me berlin hotels videos to watch'), 1000)
 bench('workflow generalize', () => generalize('find me ar maps channel videos to watch',

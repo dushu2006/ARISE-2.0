@@ -10,6 +10,9 @@
 # read-only probes; Electron smoke only boots and quits the app).
 # Optional harmless-window replay check (temp Notepad windows only):
 #   $env:ARISE_WINDOWS_REPLAY_CHECK='1'; powershell -ExecutionPolicy Bypass -File checks\verify-windows.ps1
+# Optional pass-6 checks (same single command, extra env flags):
+#   $env:ARISE_WINDOWS_CLICK_CHECK='1'   harmless Settings UIA click + measured ms
+#   $env:ARISE_INTERACTIVE_WAKE_CHECK='1' speak "ARISE" within 60s when prompted
 $ErrorActionPreference = 'Continue'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
