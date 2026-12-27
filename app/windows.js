@@ -117,6 +117,44 @@ function knownApp(catalog, manual, query) {
     [name, wanted].includes(normalize(i.name)))
 }
 
+// --- Launch recovery candidates (pure helpers, unit-tested) -----------------
+// Ranking order mirrors the recovery hierarchy: exact manual registrations
+// first, then verified known executables, other catalog executables, Start
+// Menu shortcuts, and finally registered AppIDs (shell:AppsFolder).
+const isShortcutPath = p => typeof p === 'string' && /\.lnk$/i.test(p)
+function candidateKind(item) {
+  if (!item) return 'none'
+  if (item.manual && item.path) return 'manual-executable'
+  if (isShortcutPath(item.path)) return 'start-menu-shortcut'
+  if (item.known && item.path) return 'known-executable'
+  if (item.path) return 'catalog-executable'
+  if (item.id) return 'registered-app'
+  return 'unknown'
+}
+function candidatePriority(item) {
+  return {
+    'manual-executable': 0,
+    'known-executable': 1,
+    'catalog-executable': 2,
+    'start-menu-shortcut': 3,
+    'registered-app': 4,
+    unknown: 5,
+    none: 6
+  }[candidateKind(item)]
+}
+// All plausible candidates for a query, best first. Exact name/alias matches
+// always outrank substring matches; ties break by mechanism reliability.
+function rankCandidates(list, query) {
+  const name = normalize(query).replace(/\.exe$/, '')
+  if (!name) return []
+  const wanted = Object.hasOwn(aliases, name) ? aliases[name] : name
+  const terms = [...new Set([wanted, name].filter(Boolean))]
+  const clean = s => normalize(s || '').replace(/\.exe$/, '').replace(/\.lnk$/, '')
+  const exact = list.filter(item => terms.some(t => [clean(item.name), clean(item.alias || '')].includes(t)))
+  const pool = exact.length ? exact : (name.length >= 3 ? list.filter(item => terms.some(t => clean(item.name).includes(t))) : [])
+  return pool.sort((a, b) => candidatePriority(a) - candidatePriority(b))
+}
+
 function desktop(electron) {
   const {
     screen,
@@ -292,6 +330,12 @@ function desktop(electron) {
     signal.throwIfAborted()
     return knownApp(catalog, manual, query)
   }
+  // Launch recovery chain. Mechanisms are tried in reliability order —
+  // already-running window, manual/known/catalog executables, App Paths
+  // entries (present in the scanned catalog), Start Menu shortcuts, then
+  // registered AppIDs via shell:AppsFolder. Once an activation has actually
+  // been dispatched we never try another mechanism: that could double-launch
+  // the application. Every attempt is recorded for honest error reporting.
   async function launch(query, manual, signal, url, selected) {
     const name = normalize(query).replace(/ folder$/, '')
     if (Object.hasOwn(folders, name)) {
@@ -303,92 +347,142 @@ function desktop(electron) {
       await shell.openExternal('https://www.google.com/');
       return 'Requested the default browser.'
     }
-    const list = () => [...manual.map(a => ({
-      ...a,
-      manual: true
-    })), ...catalog]
-    let item = selected || matchApp(list(), name)
-    if (!item) {
-      await scan();
-      item = matchApp(list(), name)
+    const list = () => [...manual.map(a => ({ ...a, manual: true })), ...catalog]
+    const attempts = []
+    const isFile = p => {
+      try {
+        return fs.statSync(p).isFile()
+      } catch {
+        return false
+      }
     }
-    if (!item) throw Error('No installed match for “' + name + '”. Use Apps to register its executable.')
-    signal?.throwIfAborted()
-    if (item.path) {
-      if (!path.isAbsolute(item.path) || !item.path.toLowerCase().endsWith('.exe') || !fs.statSync(item.path)
-        .isFile()) throw Error('The executable is missing. Refresh Apps.')
+    let candidates = selected ? [selected] : rankCandidates(list(), name)
+    if (!candidates.length) {
+      attempts.push('installed-application catalog (first pass)')
+      await scan()
+      candidates = rankCandidates(list(), name)
+      if (candidates.length) attempts.push('installed-application catalog (rescan)')
+    }
+    if (!candidates.length)
+      throw Error('No installed match for “' + name + '”. Tried: catalog, registered applications, App Paths and Start Menu shortcuts. Use Apps to register its executable.')
+    if (!selected) matchApp(list(), name) // throws on ambiguous substring matches: refuse to guess
+    const pollForWindow = async (names, tries = 18, interval = 110) => {
+      for (let i = 0; i < tries; i++) {
+        await wait(interval, null, { signal })
+        const w = target()
+        if (w && names.some(n => [w.title, w.exe].some(v => normalize(v).replace(/[^a-z0-9]/g, '').includes(n)))) return w
+      }
+      return null
+    }
+    let dispatched = null
+    for (const item of candidates.slice(0, 3)) {
+      signal?.throwIfAborted()
+      const kind = candidateKind(item)
       if (url) {
-        if (/[\r\n\0]/.test(url) || !/^https:\/\/[^/\s]+/i.test(url) || path.basename(item.path).toLowerCase() !==
-          'chrome.exe') throw Error('No verified Chrome executable.')
-        const existing = findWindow('chrome.exe')
-        if (existing) focusWindow(existing.handle)
-        await new Promise((ok, no) => {
-          const child = spawn(item.path, [url], {
-            shell: false,
-            detached: true,
-            stdio: 'ignore'
-          })
-          child.once('error', no);
-          child.once('spawn', () => {
-            child.unref();
-            ok()
-          })
-        })
-        for (let i = 0; i < 12; i++) {
-          await wait(90, null, {
-            signal
-          })
-          const w = target()
-          if (w && w.exe.toLowerCase() === 'chrome.exe') break
+        if (!item.path || isShortcutPath(item.path) || path.basename(item.path).toLowerCase() !== 'chrome.exe') {
+          attempts.push('verified Chrome executable not available from ' + kind)
+          continue
         }
-        return /^https:\/\/www\.google\.com\/search\?q=/.test(url) ? 'Search requested in Google Chrome.' :
-          'Opened in Google Chrome.'
       }
-      const exeName = path.basename(item.path).toLowerCase()
-      const browsers = ['chrome.exe', 'msedge.exe', 'brave.exe', 'firefox.exe', 'opera.exe', 'vivaldi.exe']
-      const existing = browsers.includes(exeName) ? findWindow(exeName) : null
-      if (existing) {
-        focusWindow(existing.handle)
-        for (let i = 0; i < 8; i++) {
-          await wait(60, null, {
-            signal
-          })
-          const w = target()
-          if (w && w.handle === existing.handle) return 'Active window matches ' + item.name + '.'
+      if (item.path) {
+        if (isShortcutPath(item.path)) {
+          if (!path.isAbsolute(item.path) || !isFile(item.path)) {
+            attempts.push('Start Menu shortcut is missing: ' + item.path)
+            continue
+          }
+          attempts.push('Start Menu shortcut activation')
+          const error = await shell.openPath(item.path)
+          if (error) {
+            attempts.push('shortcut activation failed: ' + error)
+            continue
+          }
+          dispatched = item
+        } else {
+          if (!path.isAbsolute(item.path) || !item.path.toLowerCase().endsWith('.exe') || !isFile(item.path)) {
+            attempts.push('executable is missing (' + kind + '): ' + item.path)
+            continue
+          }
+          const exeName = path.basename(item.path).toLowerCase()
+          // Already running wins over launching again for every app type.
+          const existing = findWindow(exeName)
+          if (existing && !url) {
+            attempts.push('existing window found')
+            focusWindow(existing.handle)
+            for (let i = 0; i < 8; i++) {
+              await wait(60, null, { signal })
+              const w = target()
+              if (w && w.handle === existing.handle) return 'Active window matches ' + item.name + '.'
+            }
+            return 'Active window matches ' + item.name + '.'
+          }
+          if (url) {
+            if (/[\r\n\0]/.test(url) || !/^https:\/\/[^/\s]+/i.test(url)) throw Error('No verified Chrome executable.')
+            if (existing) focusWindow(existing.handle)
+            attempts.push('verified Chrome executable with URL')
+            await new Promise((ok, no) => {
+              const child = spawn(item.path, [url], { shell: false, detached: true, stdio: 'ignore' })
+              child.once('error', no);
+              child.once('spawn', () => { child.unref(); ok() })
+            })
+            dispatched = item
+            for (let i = 0; i < 12; i++) {
+              await wait(90, null, { signal })
+              const w = target()
+              if (w && w.exe.toLowerCase() === 'chrome.exe') break
+            }
+            return /^https:\/\/www\.google\.com\/search\?q=/.test(url) ? 'Search requested in Google Chrome.' :
+              'Opened in Google Chrome.'
+          }
+          attempts.push(kind + ' launch')
+          const error = await shell.openPath(item.path)
+          if (error) {
+            attempts.push('launch failed: ' + error)
+            continue
+          }
+          dispatched = item
         }
-        return 'Active window matches ' + item.name + '.'
+      } else if (item.id) {
+        if (url) {
+          attempts.push('registered application cannot receive a URL directly')
+          continue
+        }
+        if (/[\r\n"]/.test(item.id)) {
+          attempts.push('invalid Windows application ID')
+          continue
+        }
+        attempts.push('registered application activation (shell:AppsFolder)')
+        try {
+          await new Promise((ok, no) => {
+            const child = spawn(path.join(process.env.SystemRoot, 'explorer.exe'), ['shell:AppsFolder\\' + item.id], {
+              stdio: 'ignore',
+              shell: false,
+              windowsHide: true
+            })
+            child.once('error', no);
+            child.once('spawn', () => { child.unref(); ok() })
+          })
+          dispatched = item
+        } catch (e) {
+          attempts.push('registered activation failed: ' + (e.message || e))
+          continue
+        }
+      } else {
+        attempts.push('unusable catalog entry for ' + (item.name || name))
+        continue
       }
-      const error = await shell.openPath(item.path)
-      if (error) throw Error(error)
-    } else {
-      if (url) throw Error('Select a Chrome executable under Windows apps.')
-      if (!item.id || /[\r\n"]/.test(item.id)) throw Error('Invalid Windows application ID.')
-      await new Promise((ok, no) => {
-        const child = spawn(path.join(process.env.SystemRoot, 'explorer.exe'), ['shell:AppsFolder\\' + item
-          .id
-        ], {
-          stdio: 'ignore',
-          shell: false,
-          windowsHide: true
-        })
-        child.once('error', no);
-        child.once('spawn', () => {
-          child.unref();
-          ok()
-        })
-      })
+      // An activation was dispatched. Verify by observable window state; do
+      // not try further mechanisms (duplicate-launch risk).
+      break
     }
-    const names = [name, item.name, item.alias, path.basename(item.path || '', '.exe')].filter(Boolean).map(x =>
-      normalize(x).replace(/[^a-z0-9]/g, '')).filter(x => x.length > 2)
-    for (let i = 0; i < 18; i++) {
-      await wait(110, null, {
-        signal
-      })
-      const w = target()
-      if (w && names.some(n => [w.title, w.exe].some(v => normalize(v).replace(/[^a-z0-9]/g, '').includes(n))))
-        return 'Active window matches ' + item.name + '.'
-    }
-    return 'Launch requested for ' + item.name + '. I could not confirm its window.'
+    if (!dispatched)
+      throw Error(url && !/chrome/i.test(name) ? 'No verified Chrome executable.' :
+        'Could not launch “' + name + '”. Tried: ' + [...new Set(attempts)].join('; ') +
+        '. Register its executable under Windows apps if it is installed portably.')
+    const names = [name, dispatched.name, dispatched.alias, path.basename(dispatched.path || '', '.exe')]
+      .filter(Boolean).map(x => normalize(x).replace(/[^a-z0-9]/g, '')).filter(x => x.length > 2)
+    if (await pollForWindow(names)) return 'Active window matches ' + dispatched.name + '.'
+    return 'Launch requested for ' + dispatched.name + '. I could not confirm its window. Tried: ' +
+      [...new Set(attempts)].join('; ') + '.'
   }
   async function capture(t, signal, display = 'active') {
     const monitor = display === 'active' && t ? getScreen(t.handle) : screen.getAllDisplays().find(d => String(d
@@ -549,6 +643,10 @@ module.exports = {
   desktop,
   matchApp,
   knownApp,
+  rankCandidates,
+  candidateKind,
+  candidatePriority,
+  isShortcutPath,
   ps,
   psError,
   exe
