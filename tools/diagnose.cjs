@@ -67,8 +67,10 @@ try {
   report('FAIL', 'core modules load', e.message)
 }
 
+// Honest status only: diagnose does not execute desktop operations, so it
+// must never claim them. Real checks live in tools/test-windows.cjs.
 if (process.platform === 'win32') {
-  report('PASS', 'Windows desktop checks', 'run `npm run check:powershell` and `npm run test:windows` for native validation')
+  report('INFO', 'Windows desktop checks', 'not executed by diagnose — run `npm run test:windows` (or checks/verify-windows.ps1) for real integration results')
 } else {
   report('WARN', 'Windows desktop checks', 'not runnable here (microphone, speaker, GPU, UIA, real launches need Windows)')
 }

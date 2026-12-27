@@ -1,15 +1,200 @@
 'use strict'
-// Windows integration test entry: `npm run test:windows`.
-// On Windows this runs the full unit suite; off Windows it explains the
-// skip (hosted/CI Linux cannot prove microphone, speaker, UIA or GPU
-// behaviour, and this script will not pretend otherwise).
-const { spawnSync } = require('node:child_process')
+// Windows integration verification: `npm run test:windows`.
+//
+// Every check reports PASS / FAIL / SKIPPED / BLOCKED / NOT_IMPLEMENTED.
+// A BLOCKED or SKIPPED check is never counted as a pass. Off Windows the
+// desktop checks cannot execute, so they report BLOCKED (awaiting a
+// Windows machine) — the only honest status from a Linux sandbox.
+//
+// Gates: windows (desktop integration) · hardware (audio devices) ·
+// packaged (built executable smoke). Run the whole process with the
+// single PowerShell command in checks/verify-windows.ps1.
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const { spawnSync, spawn } = require('node:child_process')
 
-if (process.platform !== 'win32') {
-  console.log('SKIP: Windows integration tests require a Windows desktop.')
-  console.log('Run on the target PC:  npm run test:windows')
-  console.log('Headless logic tests are available everywhere:  npm test')
-  process.exit(0)
+const root = path.join(__dirname, '..')
+const isWin = process.platform === 'win32'
+const results = []
+
+function record(gate, name, status, detail = '') {
+  results.push({ gate, name, status, detail })
+  console.log(`${status.padEnd(15)} [${gate}] ${name}${detail ? ' — ' + detail : ''}`)
 }
-const r = spawnSync(process.execPath, ['--test'], { stdio: 'inherit' })
-process.exit(r.status ?? 1)
+const BLOCKED_OFFWIN = 'awaiting Windows verification (current platform: ' + process.platform + ')'
+
+function runProcess(cmd, args, opts = {}) {
+  return spawnSync(cmd, args, {
+    cwd: opts.cwd || root,
+    encoding: 'utf8',
+    timeout: opts.timeout || 60000,
+    windowsHide: true
+  })
+}
+function powershell(script, timeout = 60000) {
+  return runProcess('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], { timeout })
+}
+
+async function main() {
+  console.log('ARISE Windows verification — platform:', process.platform, process.arch, 'Node:', process.version)
+  console.log('')
+
+  // Settings persistence round-trip: pure Node/SQLite logic, genuinely
+  // executable on any platform (the Electron safeStorage vault is the
+  // Windows-specific part and stays in the packaged gate).
+  function persistenceCheck() {
+    try {
+      const { Store } = require('../app/store')
+      const tmp = path.join(os.tmpdir(), 'arise-verify-' + Date.now() + '.sqlite')
+      const vault = { encryptString: s => Buffer.from(s), decryptString: b => b.toString() }
+      const a = new Store(tmp, vault)
+      a.set('settings', { ...a.settings(), wake: true })
+      a.close()
+      const b = new Store(tmp, vault)
+      const persisted = b.settings().wake === true
+      b.close()
+      fs.rmSync(tmp, { force: true })
+      record('windows', 'Settings persistence round-trip', persisted ? 'PASS' : 'FAIL', 'temp SQLite in ' + os.tmpdir())
+    } catch (e) {
+      record('windows', 'Settings persistence round-trip', 'FAIL', String(e.message || e).slice(0, 200))
+    }
+  }
+
+  // ---- Gate: Windows desktop integration ---------------------------------
+  persistenceCheck()
+  if (!isWin) {
+    for (const name of [
+      'PowerShell available', 'PowerShell scripts parse', 'Local OCR engine probe',
+      'Application catalog discovery', 'Electron binary runs', 'Electron smoke startup',
+      'Window detection / restore / resize',
+      'UI Automation access', 'Screen capture', 'Clipboard write+restore',
+      'Background execution + cancellation', 'Sleep/resume recovery', 'App shutdown cleanliness'
+    ]) record('windows', name, 'BLOCKED', BLOCKED_OFFWIN)
+  } else {
+    // PowerShell availability + script parse (real parser, every shipped .ps1)
+    const psVer = powershell('$PSVersionTable.PSVersion.ToString()')
+    record('windows', 'PowerShell available', psVer.status === 0 ? 'PASS' : 'FAIL',
+      psVer.status === 0 ? String(psVer.stdout).trim() : String(psVer.stderr || '').trim().slice(0, 200))
+    const ps1 = ['app/catalog.ps1', 'app/battery.ps1', 'app/ocr.ps1']
+    try {
+      for (const f of fs.readdirSync(path.join(root, 'checks'))) if (f.endsWith('.ps1')) ps1.push('checks/' + f)
+    } catch {}
+    let parseFailures = []
+    for (const rel of [...new Set(ps1)]) {
+      const abs = path.join(root, rel).replace(/'/g, "''")
+      const r = powershell(`$t=$null;$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${abs}',[ref]$t,[ref]$e);if($e){exit 1}`)
+      if (r.status !== 0) parseFailures.push(rel)
+    }
+    record('windows', 'PowerShell scripts parse', parseFailures.length ? 'FAIL' : 'PASS',
+      parseFailures.length ? parseFailures.join(', ') : ps1.length + ' scripts')
+
+    // Local OCR engine probe through the app's own ps() channel
+    try {
+      const { ps } = require('../app/windows')
+      const probe = await ps('ocr', { probe: true }, null, 30000)
+      record('windows', 'Local OCR engine probe', probe?.available ? 'PASS' : 'FAIL',
+        probe?.available ? 'language: ' + (probe.language || 'user profile') : 'Windows OCR unavailable (install language OCR pack)')
+    } catch (e) {
+      record('windows', 'Local OCR engine probe', 'FAIL', String(e.message || e).slice(0, 200))
+    }
+
+    // Application catalog discovery through the shipped catalog.ps1
+    try {
+      const { ps } = require('../app/windows')
+      const rows = await ps('catalog', null, null, 60000)
+      const list = Array.isArray(rows) ? rows : [rows]
+      record('windows', 'Application catalog discovery', list.length > 0 ? 'PASS' : 'FAIL',
+        list.length + ' entr(ies) discovered')
+    } catch (e) {
+      record('windows', 'Application catalog discovery', 'FAIL', String(e.message || e).slice(0, 200))
+    }
+
+    // Electron binary + smoke startup (real app boot, no interaction)
+    let electronExe = null
+    try { electronExe = require('electron') } catch {}
+    if (typeof electronExe === 'string' && fs.existsSync(electronExe)) {
+      const v = runProcess(electronExe, ['--version'], { timeout: 30000 })
+      record('windows', 'Electron binary runs', v.status === 0 ? 'PASS' : 'FAIL', String(v.stdout || '').trim())
+      const smoke = await new Promise(res => {
+        const child = spawn(electronExe, ['.', '--smoke'], { cwd: root, windowsHide: true })
+        let done = false
+        const timer = setTimeout(() => {
+          if (!done) { done = true; try { child.kill() } catch {} res({ timeout: true }) }
+        }, 60000)
+        child.on('error', err => { if (!done) { done = true; clearTimeout(timer); res({ error: err.message }) } })
+        child.on('exit', code => { if (!done) { done = true; clearTimeout(timer); res({ code }) } })
+      })
+      record('windows', 'Electron smoke startup', smoke.timeout ? 'BLOCKED' : smoke.error ? 'FAIL' : smoke.code === 0 ? 'PASS' : 'FAIL',
+        smoke.timeout ? 'smoke run exceeded 60s (needs display session?)' : smoke.error || ('exit code ' + smoke.code))
+    } else {
+      record('windows', 'Electron binary runs', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
+      record('windows', 'Electron smoke startup', 'BLOCKED', 'Electron dev binary not installed (npm ci)')
+    }
+
+    // Requires a live interactive Electron session to do safely; the smoke
+    // startup above proves boot, these need the desktop session itself.
+    for (const name of ['Window detection / restore / resize', 'UI Automation access',
+      'Screen capture', 'Clipboard write+restore', 'Background execution + cancellation',
+      'Sleep/resume recovery', 'App shutdown cleanliness'])
+      record('windows', name, 'BLOCKED', 'requires an interactive desktop session — run the packaged/manual matrix (docs/WINDOWS_SETUP.md)')
+  }
+
+  // ---- Gate: hardware and audio -------------------------------------------
+  if (!isWin) {
+    record('hardware', 'Sound output device present', 'BLOCKED', BLOCKED_OFFWIN)
+    record('hardware', 'Microphone device present', 'BLOCKED', BLOCKED_OFFWIN)
+    record('hardware', 'Audible playback verified by ear', 'NOT_IMPLEMENTED', 'automation cannot hear; verify manually in Settings → Test speech')
+    record('hardware', 'Microphone capture + wake word', 'BLOCKED', BLOCKED_OFFWIN)
+  } else {
+    const snd = powershell("(Get-CimInstance Win32_SoundDevice | Measure-Object).Count")
+    record('hardware', 'Sound output device present',
+      snd.status === 0 && Number(String(snd.stdout).trim()) > 0 ? 'PASS' : 'FAIL',
+      'count=' + String(snd.stdout || '').trim())
+    const mic = powershell("(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'microphone|mic' } | Measure-Object).Count")
+    record('hardware', 'Microphone device present',
+      mic.status === 0 && Number(String(mic.stdout).trim()) > 0 ? 'PASS' : 'BLOCKED',
+      mic.status === 0 ? 'count=' + String(mic.stdout).trim() : 'device query unavailable')
+    record('hardware', 'Audible playback verified by ear', 'NOT_IMPLEMENTED', 'automation cannot hear; verify manually in Settings → Test speech')
+    record('hardware', 'Microphone capture + wake word', 'BLOCKED', 'requires speaking to the machine; do the 2-minute manual pass in docs/WINDOWS_SETUP.md')
+  }
+
+  // ---- Gate: packaged application ------------------------------------------
+  const packagedExe = process.env.ARISE_PACKAGED_EXE
+  if (!packagedExe) {
+    record('packaged', 'Packaged executable smoke', 'BLOCKED',
+      'set ARISE_PACKAGED_EXE=<path to built ARISE.exe> after `npm run dist`')
+  } else if (!fs.existsSync(packagedExe)) {
+    record('packaged', 'Packaged executable smoke', 'FAIL', 'not found: ' + packagedExe)
+  } else {
+    const r = await new Promise(res => {
+      const child = spawn(packagedExe, ['--smoke'], { windowsHide: true })
+      let done = false
+      const timer = setTimeout(() => { if (!done) { done = true; try { child.kill() } catch {} res({ timeout: true }) } }, 60000)
+      child.on('error', err => { if (!done) { done = true; clearTimeout(timer); res({ error: err.message }) } })
+      child.on('exit', code => { if (!done) { done = true; clearTimeout(timer); res({ code }) } })
+    })
+    record('packaged', 'Packaged executable smoke',
+      r.timeout ? 'BLOCKED' : r.error ? 'FAIL' : r.code === 0 ? 'PASS' : 'FAIL',
+      r.timeout ? 'exceeded 60s' : r.error || ('exit code ' + r.code))
+  }
+
+  // ---- Summary --------------------------------------------------------------
+  const counts = {}
+  for (const r of results) counts[r.status] = (counts[r.status] || 0) + 1
+  console.log('')
+  console.log('Summary:', Object.entries(counts).map(([k, v]) => `${k}=${v}`).join('  '))
+  const failed = counts.FAIL || 0
+  if (failed) console.log(`Result: FAIL (${failed} check(s) failed).`)
+  else if (counts.BLOCKED) console.log('Result: BLOCKED — ' + counts.BLOCKED + ' check(s) await Windows/packaged verification. Not a pass.')
+  else console.log('Result: PASS.')
+  if (process.env.ARISE_VERIFY_JSON) {
+    fs.writeFileSync(process.env.ARISE_VERIFY_JSON, JSON.stringify({ platform: process.platform, counts, results }, null, 2))
+  }
+  process.exit(failed ? 1 : 0)
+}
+
+main().catch(e => {
+  console.error('Verification runner crashed:', e)
+  process.exit(1)
+})
