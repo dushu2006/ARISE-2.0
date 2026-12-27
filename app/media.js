@@ -288,7 +288,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       if(id!==voiceId)return
       onLevel(0)
       const policy = (u.settings && u.settings.voiceFallback) || 'visual'
-      if(policy==='local'){
+      const localAllowed = typeof window !== 'undefined' && window.AriseAck?.voiceFallbackAllowsLocal ?
+        window.AriseAck.voiceFallbackAllowsLocal(policy) : policy === 'local'
+      if (localAllowed) {
         if(typeof notice==='function')notice('Provider speech failed. Using Windows speech, as allowed in Settings.')
         speechSynthesis.speak(u)
       } else {

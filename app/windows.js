@@ -12,6 +12,9 @@ const {
   validChord
 } = require('./catalog')
 const {
+  regionFractionForDip
+} = require('./perception')
+const {
   normalize
 } = require('./router')
 const exe = () => path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
@@ -508,10 +511,11 @@ function desktop(electron) {
     let boundsDip = { ...monitor.bounds }
     if (regionDip) {
       const thumbSize = image.getSize()
-      const fx = (regionDip.x - monitor.bounds.x) / monitor.bounds.width
-      const fy = (regionDip.y - monitor.bounds.y) / monitor.bounds.height
-      const fw = regionDip.width / monitor.bounds.width
-      const fh = regionDip.height / monitor.bounds.height
+      const fr = regionFractionForDip(regionDip, monitor.bounds)
+      const fx = fr ? fr.x : 0,
+        fy = fr ? fr.y : 0,
+        fw = fr ? fr.width : 1,
+        fh = fr ? fr.height : 1
       const rect = {
         x: Math.max(0, Math.round(fx * thumbSize.width)),
         y: Math.max(0, Math.round(fy * thumbSize.height)),

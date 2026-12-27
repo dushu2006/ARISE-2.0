@@ -58,10 +58,12 @@ class PlanExecutor {
     evidence = null,
     budgets = {},
     onEvent = null,
+    onSnapshot = null,
     concurrency = 3
   } = {}) {
     if (typeof execute !== 'function') throw Error('PlanExecutor needs an execute hook.')
     this.executeHook = execute
+    this.onSnapshotHook = onSnapshot
     this.verifyHook = verify
     this.evidenceHook = evidence || (step => String(step.command ?? step.action ?? ''))
     this.budgets = {
@@ -178,6 +180,14 @@ class PlanExecutor {
   async run(steps, { signal } = {}) {
     const { levels } = validateGraph(steps)
     const records = steps.map((s, i) => this.recordFor(s, i))
+    // Persist hook: callers (Runtime) save each snapshot so an interrupted
+    // plan can be resumed after a crash/restart instead of lost.
+    const persist = () => {
+      try {
+        this.onSnapshotHook?.(this.snapshot(records))
+      } catch {}
+    }
+    persist()
     const recordById = new Map(records.map(r => [r.id, r]))
     const ctx = {
       signal,
@@ -212,6 +222,7 @@ class PlanExecutor {
         if (halted || signal?.aborted) return
         const record = recordById.get(step.id)
         await this.runStep(record, step, ctx)
+        persist()
         if (record.status === 'completed' || record.status === 'duplicate-skipped') {
           ctx.resultsById.set(record.id, record.result)
           const sig = record.evidence
@@ -284,8 +295,9 @@ class PlanExecutor {
   // never blindly repeated.
   async resume(snapshot, { signal } = {}) {
     if (!snapshot || !Array.isArray(snapshot.steps)) throw Error('Invalid plan snapshot.')
-    const steps = snapshot.steps.map(s => ({
+    const steps = snapshot.steps.map((s, i) => ({
       id: s.id,
+      index: Number.isInteger(s.index) ? s.index : i,
       capability: s.capability,
       action: s.action,
       command: s.command,

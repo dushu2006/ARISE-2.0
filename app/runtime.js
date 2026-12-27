@@ -45,7 +45,9 @@ const {
 const {
   isReadOriented,
   findTextBox,
-  imageToDip
+  imageToDip,
+  checkFreshness,
+  choosePerception
 } = require('./perception')
 const {
   matchWorkflow,
@@ -57,7 +59,8 @@ const {
 const {
   forAction: capabilityFor,
   isRetrySafe,
-  isBackgroundCapable
+  isBackgroundCapable,
+  alternativesFor
 } = require('./capabilities')
 const isSettings=t=>/^SystemSettings\.exe$/i.test(t?.exe) || (/^ApplicationFrameHost\.exe$/i.test(t?.exe)&&t.title==='Settings')
 const interactive = new Set(['keys', 'type', 'click', 'scroll', 'point', 'window'])
@@ -532,51 +535,19 @@ class Runtime {
     }
     return done.join('\n')
   }
-  async sequence(j, commands, mode, input) {
-    if (!commands.length || commands.length > 20) throw Error(
-      'Break this task into groups of up to 20 actions.')
+  // Shared executor construction for sequence() and resumePendingPlans():
+  // identical gating, {{result}} substitution, verification and snapshot
+  // persistence in both paths.
+  buildExecutor(j, mode, commands, parse, results) {
     const denied = new Set(['disabled', 'model', 'answer', 'skill', 'watch', 'hello', 'control', 'stop',
       'repeat', 'remember', 'delay', 'quiet'
     ])
-    const parse = c => withInput(route(c, j.target?.scope, j.s.bindings), c, input)
-    const check = commands.map(parse)
-    if (check.some(s => denied.has(s.action) && !(s.action === 'model' && check.some(x => x.action === 'open'))))
-      throw Error(
-        'The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
-    const results = []
     const webActions = new Set(['search', 'site', 'chromeSite', 'chromeSearch', 'video'])
-    const idempotentActions = new Set(['message', 'timer', 'note', 'document', 'pdf', 'spreadsheet'])
-    // Build the structured execution graph: dependencies exist only where a
-    // step genuinely needs an earlier outcome ({{result}} chaining, a fresh
-    // target after open, or browser activation). Independent observer steps
-    // may then run concurrently; foreground steps keep their order.
-    const engineSteps = commands.map((command, i) => {
-      const step = parse(command)
-      const cap = capabilityFor(step.action)
-      const dependsOn = []
-      if (i > 0) {
-        const prev = check[i - 1].action
-        if (command.includes('{{result}}') || prev === 'open' || webActions.has(prev))
-          dependsOn.push('s' + i)
-      }
-      return {
-        id: 's' + (i + 1),
-        index: i,
-        action: step.action,
-        command,
-        capability: cap?.capability || null,
-        dependsOn,
-        retrySafe: isRetrySafe(step.action, step),
-        backgroundCapable: isBackgroundCapable(step.action),
-        expected: cap?.expectedEffects?.[0] || null,
-        idempotencyKey: idempotentActions.has(step.action) ?
-          step.action + ':' + command.trim().toLowerCase() : null,
-        alternatives: webActions.has(step.action) ? ['external-open'] : []
-      }
-    })
-    const executor = new PlanExecutor({
+    return new PlanExecutor({
       execute: async (estep, strategy, ctx) => {
         await this.gate(j)
+        if (strategy && strategy !== 'primary')
+          this.state(j, 'running', 'Step ' + (estep.index + 1) + ' via alternative: ' + strategy)
         const i = estep.index,
           command = commands[i]
         const step = parse(command)
@@ -627,8 +598,59 @@ class Runtime {
       // failed outcome for planning purposes, never a claimed success.
       verify: (step, result) => typeof result !== 'string' || !/could not confirm its window/.test(result),
       evidence: (step, result) => String(result) + '@' + (j.target?.handle || ''),
-      concurrency: 3
+      concurrency: 3,
+      onSnapshot: snap => {
+        try {
+          if (typeof this.store.set === 'function')
+            this.store.set('plan:pending', { ...snap, goal: j.goal, jobId: j.id })
+        } catch {}
+      }
     })
+  }
+  async sequence(j, commands, mode, input) {
+    if (!commands.length || commands.length > 20) throw Error(
+      'Break this task into groups of up to 20 actions.')
+    const denied = new Set(['disabled', 'model', 'answer', 'skill', 'watch', 'hello', 'control', 'stop',
+      'repeat', 'remember', 'delay', 'quiet'
+    ])
+    const parse = c => withInput(route(c, j.target?.scope, j.s.bindings), c, input)
+    const check = commands.map(parse)
+    if (check.some(s => denied.has(s.action) && !(s.action === 'model' && check.some(x => x.action === 'open'))))
+      throw Error(
+        'The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
+    const results = []
+    const webActions = new Set(['search', 'site', 'chromeSite', 'chromeSearch', 'video'])
+    const idempotentActions = new Set(['message', 'timer', 'note', 'document', 'pdf', 'spreadsheet'])
+    // Build the structured execution graph: dependencies exist only where a
+    // step genuinely needs an earlier outcome ({{result}} chaining, a fresh
+    // target after open, or browser activation). Independent observer steps
+    // may then run concurrently; foreground steps keep their order.
+    const engineSteps = commands.map((command, i) => {
+      const step = parse(command)
+      const cap = capabilityFor(step.action)
+      const dependsOn = []
+      if (i > 0) {
+        const prev = check[i - 1].action
+        if (command.includes('{{result}}') || prev === 'open' || webActions.has(prev))
+          dependsOn.push('s' + i)
+      }
+      return {
+        id: 's' + (i + 1),
+        index: i,
+        action: step.action,
+        command,
+        capability: cap?.capability || null,
+        dependsOn,
+        retrySafe: isRetrySafe(step.action, step),
+        backgroundCapable: isBackgroundCapable(step.action),
+        expected: cap?.expectedEffects?.[0] || null,
+        idempotencyKey: idempotentActions.has(step.action) ?
+          step.action + ':' + command.trim().toLowerCase() : null,
+        alternatives: [...new Set([...(webActions.has(step.action) ? ['external-open'] : []),
+          ...alternativesFor(step.action)])]
+      }
+    })
+    const executor = this.buildExecutor(j, mode, commands, parse, results)
     const outcome = await executor.run(engineSteps, { signal: j.signal })
     j.planSnapshot = outcome.snapshot
     try {
@@ -639,7 +661,70 @@ class Runtime {
         outcome.records.find(r => r.status === 'blocked')
       throw Error(bad?.result || bad?.reason || 'A plan step failed. Remaining actions were stopped.')
     }
+    try {
+      if (typeof this.store.set === 'function') this.store.set('plan:pending', null)
+    } catch {}
     return outcome.results.map(r => r ?? '').join('\n')
+  }
+  // Startup continuation: if a previous session died mid-plan, its last
+  // snapshot was persisted under 'plan:pending' after every settled step.
+  // Resume keeps completed steps, re-runs only pending retry-safe steps,
+  // and reports the rest as needing review — never blind repetition.
+  async resumePendingPlans() {
+    let pending = null
+    try {
+      pending = typeof this.store.get === 'function' ? this.store.get('plan:pending', null) : null
+    } catch {}
+    if (!pending?.steps?.length) return null
+    const s = this.store.settings()
+    const j = {
+      goal: pending.goal || 'Resumed task',
+      id: randomUUID(),
+      target: null,
+      controller: new AbortController(),
+      source: 'resume',
+      origin: 'resume',
+      s,
+      commands: [],
+      steps: [],
+      unsafe: false,
+      dynamic: false
+    }
+    j.signal = j.controller.signal
+    try {
+      j.target = this.win.target()
+    } catch {}
+    this.jobs.set(j.id, j)
+    this.perf?.beginTrace(j.id, { source: 'resume' })
+    try {
+      const commands = pending.steps.map(x => x.command)
+      const results = []
+      const parse = c => route(c, j.target?.scope, s.bindings)
+      const executor = this.buildExecutor(j, 'direct', commands, parse, results)
+      const outcome = await executor.resume(pending, { signal: j.signal })
+      const review = outcome.records.filter(r => r.status === 'needs-review')
+      const failed = outcome.records.filter(r => r.status === 'failed' || r.status === 'blocked')
+      const doneText = outcome.results.filter(Boolean).join('\n')
+      let text = 'Resumed your interrupted task.' + (doneText ? '\n' + doneText : '')
+      if (review.length) text += '\n' + review.length + ' step(s) were not repeated automatically because ' +
+        'their earlier outcome is uncertain: ' + review.map(r => r.command).join('; ')
+      if (failed.length) text += '\nCould not complete: ' + failed.map(r => r.command + ' (' +
+        (r.reason || r.status) + ')').join('; ')
+      this.state(j, failed.length ? 'failed' : review.length ? 'unconfirmed' : 'completed', text)
+      this.say(text, false, j.id)
+      return text
+    } catch (e) {
+      const message = 'Resuming the interrupted task failed: ' + String(e.message || e).slice(0, 300)
+      this.state(j, 'failed', message)
+      this.say(message, false, j.id)
+      return message
+    } finally {
+      this.perf?.endTrace(j.id)
+      this.jobs.delete(j.id)
+      try {
+        if (typeof this.store.set === 'function') this.store.set('plan:pending', null)
+      } catch {}
+    }
   }
   chat(j, goal, plan = false, extra = '', options = {}) {
     const {
@@ -688,6 +773,12 @@ class Runtime {
       // Local-first perception: read-oriented questions are answered from
       // on-machine Windows OCR when it yields real text — no screenshot is
       // uploaded and no cloud consent is needed for that path.
+      step.perceptionTiers = choosePerception({
+        hasUIA: !!t?.handle,
+        ocrAvailable: typeof this.win.ocrCapture === 'function',
+        visionEnabled: eligibleProfiles(s, true).length > 0,
+        needsText: isReadOriented(v)
+      })
       if (isReadOriented(v) && typeof this.win.ocrCapture === 'function') {
         try {
           const read = await this.win.ocrCapture(t, signal, s.display)
@@ -720,7 +811,7 @@ class Runtime {
     const runExecute = () => this.execute(j, a, v, step, mode)
     const result = (t && isBackgroundCapable(a)) ?
       await (this.locks ||= new ResourceLocks()).withLock(
-        'app:' + (t.pid || t.exe || t.handle || 'unknown'), runExecute, { signal }) :
+        this.locks.keyForTarget(t), runExecute, { signal }) :
       await runExecute()
     j.steps.push(step)
     return result
@@ -905,9 +996,25 @@ class Runtime {
       case 'vision': {
         if (t) this.win.check(t, signal, false)
         signal.throwIfAborted()
+        let frame = await this.win.capture(t, signal, s.display)
+        // Freshness: never act on a stale frame or one captured from a
+        // different window than the validated target. One recapture is
+        // attempted; a still-stale frame fails honestly.
+        this.perf?.stage(j.id, 'capture')
+        const freshNow = () => checkFreshness(frame, {
+          expectedHandle: t?.handle,
+          maxAgeMs: 30000
+        })
+        const hasFreshnessMeta = Number.isFinite(frame?.capturedAt) || frame?.capturedFor !== undefined
+        if (hasFreshnessMeta && !freshNow().fresh) {
+          frame = await this.win.capture(t, signal, s.display)
+          const again = freshNow()
+          if (!again.fresh) throw Error('Screenshot was stale or from another window (' +
+            again.reason + '). Nothing was sent or copied.')
+        }
         const {
           image
-        } = await this.win.capture(t, signal, s.display)
+        } = frame
         if (a === 'screenshot') {
           this.win.clipboard.writeImage(image);
           return 'Screenshot copied to the clipboard.'

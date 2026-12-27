@@ -33,7 +33,8 @@ const {
 } = require('./voice'), {
   profile,
   complete,
-  endpoints
+  endpoints,
+  breakers
 } = require('./ai')
 const {
   browser
@@ -286,6 +287,16 @@ function emit(event, data) {
   else sendBoth(event, data)
 }
 
+// Non-closed provider circuit breakers for the dashboard/diagnostics.
+// Contains provider/model/capability/state only — never credentials.
+function breakerSnapshot() {
+  try {
+    return breakers.snapshot((prefs().profiles || []))
+  } catch {
+    return []
+  }
+}
+
 function snapshot() {
   return {
     docs: Object.fromEntries(Object.keys(groups).map(id => [id, require('./updates').docsFor(id)])),
@@ -301,6 +312,8 @@ function snapshot() {
     labels,
     endpoints,
     perf: rt?.perf ? rt.perf.snapshot() : [],
+    traces: rt?.perf ? rt.perf.traces() : [],
+    breakers: breakerSnapshot(),
     mode: voice.mode,
     root
   }
@@ -624,7 +637,10 @@ async function ipc(event, key, value) {
       return
     }
     case 'skill':
-      store.learn(value.name, value.steps, true);
+      // Editing an existing workflow goes through updateSkill (version bump,
+      // failure strikes cleared); a brand-new name is learned as-is.
+      if (store.skill(value.name)) store.updateSkill(value.name, value.steps);
+      else store.learn(value.name, value.steps, true);
       emit('update');
       return
     case 'dropSkill':
@@ -819,6 +835,10 @@ function start() {
     external: url => shell.openExternal(url)
   })
   if(!smoke)require('./whisper').warm(prefs())
+  // Continue a plan interrupted by a crash/restart, if one was persisted.
+  // Fire-and-forget: resumePendingPlans reports honestly and always clears
+  // the pending snapshot, so it cannot loop across restarts.
+  rt.resumePendingPlans?.().catch(() => {})
   voice = new Voice(store, emit, (q, source, liveSession) => rt.run(q, source, null, liveSession))
   const def = session.defaultSession
   const allow = (wc, p, d) => wc === home?.webContents && p === 'media' && (!d?.mediaTypes || d.mediaTypes.every(

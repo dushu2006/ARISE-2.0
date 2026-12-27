@@ -933,7 +933,7 @@ async function initialize() {
       case 'answer':
         ackGuard?.invalidate(); // result arrived: acknowledging now would be late noise
         partial = '';
-        if (!v.live && mic !== 'live' && !(v.completionOnly && s.announceCompletion === false)) stream.update(v.id, v.text, true);
+        if (!v.live && mic !== 'live' && window.AriseAck?.shouldAnnounceCompletion(s, { completionOnly: v.completionOnly }) !== false) stream.update(v.id, v.text, true);
         break
       case 'announcement':
         if (mic !== 'live' && s.announceProgress && s.talk && s.quiet < Date.now() && !speaking) media.say(v.text, s)
