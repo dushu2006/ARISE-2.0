@@ -12,6 +12,13 @@ const defaults = {
   name: '',
   theme: '#30c6ff',
   mode: 'Professional',
+  // Phase 3 voice defaults: no spoken task-start acknowledgement, no silent
+  // voice switching. Visual (particle) feedback signals activation instead.
+  taskStartAck: false,
+  announceCompletion: true,
+  announceProgress: false,
+  voiceFallback: 'visual',
+  verbosity: 'balanced',
   talk: true,
   voice: '',
   rate: 1,

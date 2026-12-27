@@ -28,12 +28,23 @@ const {
 const {
   groups
 } = require('./catalog')
+const {
+  shouldAckOnStart
+} = require('./ack')
+const {
+  Perf
+} = require('./perf')
 const isSettings=t=>/^SystemSettings\.exe$/i.test(t?.exe) || (/^ApplicationFrameHost\.exe$/i.test(t?.exe)&&t.title==='Settings')
 const interactive = new Set(['keys', 'type', 'click', 'scroll', 'point', 'window'])
 const repeatable = new Set(['window', 'keys', 'scroll', 'site', 'chromeSite', 'open', 'info', 'search', 'research', 'vision',
   'point', 'screenshot', 'list', 'read', 'settings'
 ])
 const lowRisk = new Set(['window', 'scroll', 'info', 'list', 'point'])
+// Pure-action results are completion announcements rather than answers the
+// user asked to hear. They are spoken only when announceCompletion is on.
+const completionOnlyActions = new Set(['open', 'site', 'chromeSite', 'window', 'keys', 'click', 'point',
+  'scroll', 'system', 'settings', 'type', 'screenshot'
+])
 const dangerous =
   /\b(delete|buy|pay|purchase|transfer|submit|send|publish|remove|confirm|install|allow|order|run|share|reset|sign|accept)\b/i
 
@@ -102,6 +113,7 @@ class Runtime {
     this.last = null
     this.liveActionSessions = new WeakMap()
     this.actionSession = this.newActionSession()
+    this.perf = new Perf()
   }
   newActionSession() {
     return {
@@ -174,12 +186,13 @@ class Runtime {
       this.ticking = false
     }
   }
-  say(text, live = false, id) {
+  say(text, live = false, id, extra = {}) {
     this.store.chat('assistant', text);
     this.emit('answer', {
       text,
       live,
-      id
+      id,
+      completionOnly: !!extra.completionOnly
     });
     this.emit('update')
   }
@@ -187,8 +200,10 @@ class Runtime {
     let goal = String(raw).trim()
     if (!goal || goal.length > 16000) return 'Enter a shorter request.'
     const s = this.store.settings()
+    const routeStart = performance.now()
     const t = savedTarget || this.win.target()
     const first = route(goal, t?.scope, s.bindings)
+    this.perf?.mark('route', performance.now() - routeStart)
     if (first.action === 'stop') {
       this.abort();
       this.emit('stop');
@@ -223,11 +238,24 @@ class Runtime {
     this.jobs.set(j.id, j)
     this.store.chat('user', goal);
     this.state(j, 'running')
+    // Phase 3: activation is visual by default. `ack` is true only when the
+    // user has explicitly enabled a spoken task-start acknowledgement.
     this.emit('begin', {
       id: j.id,
       liveTask:source==='live'&&!['quiet','control','hello'].includes(first.action),
-      ack: !['quiet', 'control', 'hello'].includes(first.action) && source !== 'live'
+      ack: !['quiet', 'control', 'hello'].includes(first.action) && source !== 'live' &&
+        shouldAckOnStart(s, {})
     })
+    if (s.announceProgress) {
+      j.progressTimer = setTimeout(() => {
+        if (this.jobs.has(j.id) && !signal.aborted)
+          this.emit('announcement', {
+            id: j.id,
+            text: 'This is still running: ' + goal.slice(0, 120)
+          })
+      }, 20000)
+      j.progressTimer.unref?.()
+    }
     const start = performance.now()
     try {
       // Serialize foreground mutations, including plans. Independent observers can keep running.
@@ -283,7 +311,10 @@ class Runtime {
         ms: Math.round(performance.now() - start),
         id: j.id
       })
-      if (first.action !== 'control') this.say(result, source === 'live', j.id)
+      this.perf?.mark('task-total', performance.now() - start)
+      if (first.action !== 'control') this.say(result, source === 'live', j.id, {
+        completionOnly: completionOnlyActions.has(first.action)
+      })
       return result
     } catch (e) {
       j.failed=true
@@ -294,11 +325,13 @@ class Runtime {
       if (!signal.aborted) this.say(message, source === 'live', j.id)
       return message
     } finally {
+      clearTimeout(j.progressTimer)
       j.release?.()
       this.jobs.delete(j.id);
       this.emit('end', {
         id: j.id
       });
+      this.emit('perf', this.perf ? this.perf.snapshot() : [])
       this.emit('update')
     }
   }

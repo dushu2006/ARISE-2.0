@@ -1,0 +1,75 @@
+# ARISE 2.0 — Windows Setup & Build
+
+Target: Windows 11 x64 (developed against the HP Victus-class hardware:
+i5-13420H / 16 GB / RTX 2050; other Windows PCs are supported).
+
+## Prerequisites
+
+- Windows 11 x64; an English (India/US/GB/AU) Windows speech pack for
+  Windows-speech recognition and the wake word (Settings → Time &
+  language → Speech), or a local Whisper setup (below).
+- Node.js ≥ 24 (per `package.json` engines) for development/builds.
+- Microphone permission for the app (Windows Settings → Privacy &
+  security → Microphone). ARISE's own permission handler only allows
+  audio capture, from the workspace window only.
+- Optional: Ollama/LM Studio or any OpenAI-compatible provider key;
+  Google AI key only for Gemini Live. **No key is required** for local
+  commands, launches, timers, files or system status.
+- Optional local Whisper: run `npm run dev` (starts the managed
+  whisper.cpp helper) or point Settings → Speech input at your own
+  loopback Whisper server URL; verify with `npm run check:whisper`.
+
+## Install & run (development)
+
+```powershell
+npm ci            # installs electron, koffi, ws — required before tests/run
+npm test          # node --test — expect all tests passing
+npm start         # electron .
+npm run smoke     # electron . --smoke — headless self-checks incl. rendering every tab
+```
+
+Without `npm ci`, tests fail to load `ws`/`koffi` — that is expected and
+is not an app defect. The prebuilt route is `Build-Windows.cmd` in the
+repo root, or:
+
+## Release build
+
+```powershell
+npm run dist      # electron-builder --win nsis --x64 --publish never
+```
+
+Produces the NSIS installer (per-user, desktop shortcut, selectable
+directory). `koffi` native modules are asar-unpacked by build config.
+Existing installs keep their `%APPDATA%\ARISE2` data (encrypted SQLite +
+settings); new settings keys merge with safe defaults, so upgrades do not
+reset preferences, profiles, skills or history. Rollback = reinstall the
+previous build; the database schema is unchanged by this pass (new keys
+live inside the encrypted `settings` value).
+
+## First-run checklist
+
+1. Launch; complete the smoke-visible tabs sanity (chat renders).
+2. Settings → Interaction: confirm **task-start acknowledgement is off**,
+   choose personality, verbosity, Windows voice (or provider voice mode),
+   and voice-fallback policy (recommended: “Show the problem — never
+   switch voice”).
+3. Test speech (button) and Test recognition (never runs a command).
+4. Offline mode is on by default: enable online access + add profiles in
+   AI & models only for cloud features; add a Gemini Live key only for
+   Live mode.
+5. Enable screen analysis only with a vision-capable profile you trust;
+   choose the display to analyse.
+6. Say “open notepad” — ARISE should act **silently** (particle entity
+   shows activity) and only speak a completion result if you left
+   completion announcements on.
+
+## Troubleshooting essentials
+
+- Wake word silent → check speech pack, microphone privacy, chosen mic.
+- “Windows speech is unavailable” → install the English speech pack or
+  configure Whisper.
+- Provider 503/auth errors → read the classified message; wait out the
+  cooldown or fix the key/model; local commands keep working.
+- App not found → Apps tab → Rescan, or register its `.exe` under an alias.
+- Elevated (admin) target windows may reject input (UAC isolation);
+  run ARISE at a matching integrity level or choose another route.

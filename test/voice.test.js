@@ -225,6 +225,8 @@ test('ARISE Live has action instructions and narrowly scoped recovery', () => {
     name: 'Example'
   }).setup.systemInstruction.parts[0].text
   assert.match(prompt, /call operate immediately/)
+  assert.match(prompt, /Do not speak a generic acknowledgement/)
+  assert.doesNotMatch(prompt, /Use a short acknowledgement/)
   assert.match(prompt, /Formal/)
   assert.match(prompt, /Example/)
   assert.equal(missedCommand('Open Notepad.', "I can't open apps."), 'open notepad')

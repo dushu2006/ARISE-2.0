@@ -161,10 +161,17 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
       node.start()
     }
     render().catch(()=>{
-      if(id===voiceId){
-        onLevel(0)
-        if(typeof notice==='function')notice('Provider speech failed. Using Windows speech.')
+      if(id!==voiceId)return
+      onLevel(0)
+      const policy = (u.settings && u.settings.voiceFallback) || 'visual'
+      if(policy==='local'){
+        if(typeof notice==='function')notice('Provider speech failed. Using Windows speech, as allowed in Settings.')
         speechSynthesis.speak(u)
+      } else {
+        // Never silently switch to an unrelated default voice. Show the
+        // problem visually and move on; the text answer remains on screen.
+        if(typeof notice==='function')notice('Provider speech is unavailable. The answer is shown as text; ARISE will not switch voices unless Windows voice fallback is enabled in Settings.')
+        u.onend?.()
       }
     })
   }
@@ -177,16 +184,26 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     for (const chunk of chunks) {
       const u = new SpeechSynthesisUtterance(chunk)
       u.provider=s.modelMode==='speech'
+      u.settings={voiceFallback:s.voiceFallback, modelMode:s.modelMode}
       u.rate = s.rate;
       u.lang = s.locale || 'en-US';
       u.volume = s.volume
-      const voice = speechSynthesis.getVoices().find(v => v.name === s.voice && (!s.localOnly || v.localService))
-      const chosen = voice || speechSynthesis.getVoices().find(v => v.localService && v.lang.startsWith('en'))
+      const voices = speechSynthesis.getVoices()
+      const voice = voices.find(v => v.name === s.voice && (!s.localOnly || v.localService))
+      // A user-selected voice that is unavailable must not silently become a
+      // different voice. With no explicit choice, the local default is used.
+      // Provider utterances never take a local voice unless fallback is allowed.
+      const chosen = u.provider && s.voiceFallback!=='local' ? null :
+        voice || (!s.voice ? voices.find(v => v.localService && v.lang.startsWith('en')) : null)
       if (chosen) {
         u.voice = chosen;
         u.lang = chosen.lang
       }
-      if (!chosen && s.localOnly && speechSynthesis.getVoices().length) continue
+      if (!chosen && !u.provider && s.voice && voices.length) {
+        if(typeof notice==='function')notice('The selected Windows voice is unavailable. Choose a voice in Settings.')
+        continue
+      }
+      if (!chosen && s.localOnly && voices.length && !u.provider) continue
       queue.push(u)
     }
     if (start) play()

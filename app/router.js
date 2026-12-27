@@ -248,10 +248,28 @@ function route(raw, scope = 'general', custom = {}) {
     if (Object.hasOwn(sites, siteName)) return direct('site', siteName)
   }
   if ((m = /^open installed app (.+)$/i.exec(original))) return direct('open', m[1])
+  // Outcome phrasings for the same intent: "get Chrome running",
+  // "bring back the Chrome window", "open the browser I normally use".
+  if ((m = /^(?:bring back|restore|bring up|show me again)(?: the| my)? (.+?)(?: window| app)?$/.exec(s))) {
+    const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
+    // "restore window" / "restore it" stay window operations, handled below.
+    if (!['', 'window', 'it', 'this'].includes(name)) {
+      if (Object.hasOwn(sites, name)) return direct('site', name)
+      if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
+        return direct('settings', name === 'settings' ? name : name.slice(0, -9))
+      return direct('open', name)
+    }
+  }
+  if ((m = /^(?:get|have) (.+?) (?:running|started|up)$/.exec(s))) {
+    const name = m[1].replace(/^(?:the |my )/, '')
+    if (Object.hasOwn(sites, name)) return direct('site', name)
+    return direct('open', name)
+  }
   if ((m = /^(?:open|start|launch) (.+)$/.exec(s)) && !
     /\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(
       m[1])) {
     const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
+      .replace(/^(?:browser i normally use|my (?:usual|default) browser|default browser)$/, 'browser')
     if (Object.hasOwn(sites, name)) return direct('site', name)
     if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
     return direct('settings', name === 'settings' ? name : name.slice(0, -9))

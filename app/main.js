@@ -300,6 +300,7 @@ function snapshot() {
     groups,
     labels,
     endpoints,
+    perf: rt?.perf ? rt.perf.snapshot() : [],
     mode: voice.mode,
     root
   }
@@ -384,9 +385,17 @@ function settings(values) {
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
       'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
-      'particlesEnabled', 'particlePointer', 'particlePowerSave'
+      'particlesEnabled', 'particlePointer', 'particlePowerSave', 'taskStartAck', 'announceCompletion',
+      'announceProgress'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
+  if (['visual', 'local'].includes(values.voiceFallback)) next.voiceFallback = values.voiceFallback
+  else if ('voiceFallback' in values) next.voiceFallback = 'visual'
+  if (['concise', 'balanced', 'detailed'].includes(values.verbosity)) next.verbosity = values.verbosity
+  else if ('verbosity' in values) next.verbosity = 'balanced'
+  const personalityModes = ['Professional', 'Neutral', 'Friendly', 'Concise', 'Detailed', 'Formal']
+  if (personalityModes.includes(values.personality)) next.mode = values.personality
+  else if ('mode' in values && !personalityModes.includes(next.mode)) next.mode = 'Professional'
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
       'shortcut', 'realtimeProfile','realtimeModel','realtimeVoice','speechEngine', 'particleQuality', 'particleColorMode'
     ])
