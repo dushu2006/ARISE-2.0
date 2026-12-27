@@ -34,6 +34,14 @@ const {
 const {
   Perf
 } = require('./perf')
+const {
+  PlanExecutor
+} = require('./engine')
+const {
+  forAction: capabilityFor,
+  isRetrySafe,
+  isBackgroundCapable
+} = require('./capabilities')
 const isSettings=t=>/^SystemSettings\.exe$/i.test(t?.exe) || (/^ApplicationFrameHost\.exe$/i.test(t?.exe)&&t.title==='Settings')
 const interactive = new Set(['keys', 'type', 'click', 'scroll', 'point', 'window'])
 const repeatable = new Set(['window', 'keys', 'scroll', 'site', 'chromeSite', 'open', 'info', 'search', 'research', 'vision',
@@ -413,43 +421,104 @@ class Runtime {
     ])
     const parse = c => withInput(route(c, j.target?.scope, j.s.bindings), c, input)
     const check = commands.map(parse)
-    if (check.some(s => denied.has(s.action) && !(s.action === 'model' && check.some(x => x.action ===
-      'open')))) throw Error(
-      'The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
+    if (check.some(s => denied.has(s.action) && !(s.action === 'model' && check.some(x => x.action === 'open'))))
+      throw Error(
+        'The plan contains an unsupported step. No steps were started. Try a supported command in Skills.')
     const results = []
-    for (let i = 0; i < commands.length; i++) {
-      await this.gate(j)
-      const command = commands[i],
-        step = parse(command)
-      if (denied.has(step.action)) throw Error('Window or command changed. Remaining actions stopped.')
-      this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110),
-        (i + 1) / commands.length)
-      if (['document', 'pdf', 'note', 'spreadsheet'].includes(step.action) && command.includes('{{result}}') &&
-        step.value.text.includes('{{result}}')) {
-        if (!results.length) throw Error('Missing input for document generation.')
-        step.value.text = step.value.text.replaceAll('{{result}}', () => results.at(-1))
+    const webActions = new Set(['search', 'site', 'chromeSite', 'chromeSearch', 'video'])
+    const idempotentActions = new Set(['message', 'timer', 'note', 'document', 'pdf', 'spreadsheet'])
+    // Build the structured execution graph: dependencies exist only where a
+    // step genuinely needs an earlier outcome ({{result}} chaining, a fresh
+    // target after open, or browser activation). Independent observer steps
+    // may then run concurrently; foreground steps keep their order.
+    const engineSteps = commands.map((command, i) => {
+      const step = parse(command)
+      const cap = capabilityFor(step.action)
+      const dependsOn = []
+      if (i > 0) {
+        const prev = check[i - 1].action
+        if (command.includes('{{result}}') || prev === 'open' || webActions.has(prev))
+          dependsOn.push('s' + i)
       }
-      const result = await this.perform(j, step, mode)
-      results.push(result);
-      j.commands.push(command)
-      if (j.unsafe && i < commands.length - 1) throw Error(
-        'Previous outcome is uncertain. Remaining actions paused. ' + result)
-      if (step.action === 'open') {
-        j.target = this.win.target()
-        if (!j.target) throw Error('No verified window to continue with.')
+      return {
+        id: 's' + (i + 1),
+        index: i,
+        action: step.action,
+        command,
+        capability: cap?.capability || null,
+        dependsOn,
+        retrySafe: isRetrySafe(step.action, step),
+        backgroundCapable: isBackgroundCapable(step.action),
+        expected: cap?.expectedEffects?.[0] || null,
+        idempotencyKey: idempotentActions.has(step.action) ?
+          step.action + ':' + command.trim().toLowerCase() : null,
+        alternatives: webActions.has(step.action) ? ['external-open'] : []
       }
-      if (['search', 'site', 'chromeSite', 'chromeSearch', 'video'].includes(step.action) && i < commands.length -
-        1) {
-        await wait(750, null, {
-          signal: j.signal
-        })
-        const next = this.win.target()
-        if (!next || !['browser', 'youtube', 'gemini', 'chatgpt'].includes(next.scope)) throw Error(
-          'Could not verify that the browser is active.')
-        j.target = next
-      }
+    })
+    const executor = new PlanExecutor({
+      execute: async (estep, strategy, ctx) => {
+        await this.gate(j)
+        const i = estep.index,
+          command = commands[i]
+        const step = parse(command)
+        if (denied.has(step.action)) throw Error('Window or command changed. Remaining actions stopped.')
+        this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110),
+          (i + 1) / commands.length)
+        if (strategy === 'external-open') {
+          const url = step.action === 'search' ? searchUrl(step.value) :
+            step.action === 'chromeSearch' ? searchUrl({ engine: 'google', query: step.value }) :
+            sites[step.value]
+          if (!url) throw Error('No web address for this step.')
+          await this.external(url)
+          return 'Sent the request to your default browser.'
+        }
+        if (['document', 'pdf', 'note', 'spreadsheet'].includes(step.action) && command.includes('{{result}}') &&
+          typeof step.value?.text === 'string' && step.value.text.includes('{{result}}')) {
+          const depResult = estep.dependsOn.length ? ctx.resultsById.get(estep.dependsOn[0]) : results.at(-1)
+          if (depResult === undefined || depResult === null) throw Error('Missing input for document generation.')
+          step.value.text = step.value.text.replaceAll('{{result}}', () => depResult)
+        }
+        const result = await this.perform(j, step, mode)
+        results.push(result);
+        j.commands.push(command)
+        if (j.unsafe && i < commands.length - 1) throw Error(
+          'Previous outcome is uncertain. Remaining actions paused. ' + result)
+        if (step.action === 'open') {
+          j.target = this.win.target()
+          if (!j.target) throw Error('No verified window to continue with.')
+        }
+        if (webActions.has(step.action) && i < commands.length - 1) {
+          // Event-driven readiness: poll the observable foreground target
+          // (bounded) instead of sleeping a fixed interval.
+          let next = null
+          for (let tries = 0; tries < 20 && !j.signal.aborted; tries++) {
+            next = this.win.target()
+            if (next && ['browser', 'youtube', 'gemini', 'chatgpt'].includes(next.scope)) break
+            await wait(75, null, { signal: j.signal })
+          }
+          if (!next || !['browser', 'youtube', 'gemini', 'chatgpt'].includes(next.scope)) throw Error(
+            'Could not verify that the browser is active.')
+          j.target = next
+        }
+        return result
+      },
+      // Postcondition verification: an explicitly unconfirmed launch is a
+      // failed outcome for planning purposes, never a claimed success.
+      verify: (step, result) => typeof result !== 'string' || !/could not confirm its window/.test(result),
+      evidence: (step, result) => String(result) + '@' + (j.target?.handle || ''),
+      concurrency: 3
+    })
+    const outcome = await executor.run(engineSteps, { signal: j.signal })
+    j.planSnapshot = outcome.snapshot
+    try {
+      if (typeof this.store.set === 'function') this.store.set('plan:' + j.id, outcome.snapshot)
+    } catch {}
+    if (outcome.status === 'failed' || outcome.status === 'blocked') {
+      const bad = outcome.records.find(r => r.status === 'failed') ||
+        outcome.records.find(r => r.status === 'blocked')
+      throw Error(bad?.result || bad?.reason || 'A plan step failed. Remaining actions were stopped.')
     }
-    return results.join('\n')
+    return outcome.results.map(r => r ?? '').join('\n')
   }
   chat(j, goal, plan = false, extra = '', options = {}) {
     const {
