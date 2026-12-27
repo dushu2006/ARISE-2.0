@@ -447,16 +447,34 @@ function desktop(electron) {
       return 'Text input sent to ' + t.exe + '.'
     }
     if (action === 'click' || action === 'point') {
+      const isObj = value && typeof value === 'object'
+      const button = isObj && value.button === 'right' ? 'right' : 'left'
+      const count = isObj && value.count === 2 ? 2 : 1
+      const label = typeof value === 'string' ? value : isObj ? value.label : null
+      const useCursor = !!(isObj && value.cursor)
+      const hasCoords = !!(isObj && Number.isFinite(value.x) && Number.isFinite(value.y))
       let p
-      try {
-        p = await ps('access', {
-          ...t,
-          op: 'find',
-          label: value
-        }, signal)
-      } catch (e) {
-        if (step.fallbackLocate) p = await step.fallbackLocate(e)
-        else throw e
+      if (useCursor) {
+        p = input.cursorPos?.() || screen.dipToScreenPoint(screen.getCursorScreenPoint())
+        if (!p || !Number.isFinite(p.x) || !Number.isFinite(p.y)) throw Error('Could not read the current pointer position.')
+      } else if (hasCoords) {
+        p = { x: Math.round(value.x), y: Math.round(value.y) }
+        const b = screen.getDisplayNearestPoint(screen.screenToDipPoint(p)).bounds
+        const min = screen.dipToScreenPoint({ x: b.x, y: b.y })
+        const max = screen.dipToScreenPoint({ x: b.x + b.width, y: b.y + b.height })
+        if (p.x < min.x || p.x >= max.x || p.y < min.y || p.y >= max.y)
+          throw Error('Coordinates are outside the display bounds.')
+      } else {
+        try {
+          p = await ps('access', {
+            ...t,
+            op: 'find',
+            label
+          }, signal)
+        } catch (e) {
+          if (step.fallbackLocate) p = await step.fallbackLocate(e)
+          else throw e
+        }
       }
       check(t, signal)
       const point = {
@@ -478,8 +496,8 @@ function desktop(electron) {
       })
       check(t, signal)
       if (action === 'click') {
-        const previous = input.cursorPos?.()
-        input.click(point, 'left', 1)
+        const previous = useCursor ? null : input.cursorPos?.()
+        input.click(point, button, count)
         spark({
           x: dip.x,
           y: dip.y,
@@ -504,7 +522,9 @@ function desktop(electron) {
           phase: 'point'
         })
       }
-      return action === 'click' ? 'Click sent.' : 'Pointed to ' + value + '.'
+      const kind = button === 'right' ? 'Right-click' : count === 2 ? 'Double-click' : 'Click'
+      const desc = hasCoords ? `${point.x},${point.y}` : (label || 'pointer')
+      return action === 'click' ? `${kind} sent.` : 'Pointed to ' + desc + '.'
     }
     throw Error('Unsupported desktop step.')
   }

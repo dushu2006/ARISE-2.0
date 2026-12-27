@@ -817,3 +817,45 @@ test('Click vision fallback locates inside target window bounds and rejects outs
   reply = '{"found":true,"x":900,"y":900}'
   assert.match(await rt.run('click Outside'), /No visible control/)
 })
+
+test('Coordinate, double-click, and right-click commands route and skip vision fallback', async t => {
+  assert.deepEqual(route('click 0,0'), { action: 'click', value: { x: 0, y: 0 } })
+  assert.deepEqual(route('click at 120, 340'), { action: 'click', value: { x: 120, y: 340 } })
+  assert.deepEqual(route('click -10 20'), { action: 'click', value: { x: -10, y: 20 } })
+  assert.deepEqual(route('point to 10,20'), { action: 'point', value: { x: 10, y: 20 } })
+  assert.deepEqual(route('click here'), { action: 'click', value: { cursor: true, button: 'left', count: 1 } })
+  assert.deepEqual(route('double click'), { action: 'click', value: { cursor: true, button: 'left', count: 2 } })
+  assert.deepEqual(route('double click on it'), { action: 'click', value: { cursor: true, button: 'left', count: 2 } })
+  assert.deepEqual(route('right click'), { action: 'click', value: { cursor: true, button: 'right', count: 1 } })
+  assert.deepEqual(route('right click 50,60'), { action: 'click', value: { x: 50, y: 60, button: 'right', count: 1 } })
+  assert.deepEqual(route('double click Save'), { action: 'click', value: { label: 'save', button: 'left', count: 2 } })
+  assert.deepEqual(route('right click chat Nanna'), { action: 'click', value: { label: 'nanna', button: 'right', count: 1 } })
+
+  const { rt, store } = mock(t)
+  store.set('settings', {
+    ...store.settings(),
+    vision: true,
+    autoActions: true,
+    profiles: [profile({ provider: 'Ollama', model: 'vision-test', vision: true })]
+  })
+  let captured = 0
+  rt.win.capture = async () => { captured++; throw Error('Should not capture') }
+  rt.win.bounds = () => ({ x: 0, y: 0, width: 1000, height: 1000 })
+  rt.win.toScreenPoint = p => p
+  const seen = []
+  rt.win.dispatch = async (_t, step) => {
+    seen.push({ value: step.value, hasFallback: typeof step.fallbackLocate === 'function' })
+    return 'Click sent.'
+  }
+  assert.equal(await rt.run('click 0,0'), 'Click sent.')
+  assert.equal(await rt.run('double click'), 'Click sent.')
+  assert.equal(await rt.run('right click'), 'Click sent.')
+  assert.equal(await rt.run('right click Mummy'), 'Click sent.')
+  assert.equal(captured, 0)
+  assert.deepEqual(seen, [
+    { value: { x: 0, y: 0 }, hasFallback: false },
+    { value: { cursor: true, button: 'left', count: 2 }, hasFallback: false },
+    { value: { cursor: true, button: 'right', count: 1 }, hasFallback: false },
+    { value: { label: 'mummy', button: 'right', count: 1 }, hasFallback: true }
+  ])
+})

@@ -54,14 +54,46 @@ function speechGate(silence=22400) {
   }
 }
 
-function voiceMedia(call, onTalk, onLevel = () => {}) {
+function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket = null) {
   let ctx, stream, processor, mic, epoch = 0,
     next = 0,
     queue = [],
     talking = false,
     quietUntil = 0,
     voiceId = 0,
-    providerContext, pcm = new Set()
+    providerContext, pcm = new Set(),
+    outAnalyser = null, micAnalyser = null,
+    providerAnalyser = null,
+    fxRaf = 0, lastFxPush = 0
+  const stopFxLoop = () => {
+    if (fxRaf) { cancelAnimationFrame(fxRaf); fxRaf = 0 }
+  }
+  const tickFx = () => {
+    if (!audioFx) { fxRaf = 0; return }
+    const now = performance.now()
+    const hasOut = pcm.size > 0 && outAnalyser
+    const hasProv = talking && providerAnalyser && providerContext
+    const hasMic = !!micAnalyser
+    if (!hasOut && !hasProv && !hasMic) {
+      fxRaf = 0
+      return
+    }
+    fxRaf = requestAnimationFrame(tickFx)
+    if (now - lastFxPush < 32) return
+    const dt = Math.min(0.08, Math.max(0.016, (now - lastFxPush) / 1000))
+    lastFxPush = now
+    const analyser = hasOut ? outAnalyser : hasProv ? providerAnalyser : micAnalyser
+    const src = hasOut || hasProv ? 'out' : 'mic'
+    const sample = audioFx.extractFromAnalyser(analyser, src, 1.0)
+    audioFx.applySample(sample, dt)
+    if (onFxPacket) onFxPacket(audioFx.toPacket())
+  }
+  const ensureFxLoop = () => {
+    if (audioFx && !fxRaf && typeof requestAnimationFrame === 'function') {
+      lastFxPush = performance.now()
+      fxRaf = requestAnimationFrame(tickFx)
+    }
+  }
   const state = b => {
     if (talking !== b) {
       talking = b;
@@ -77,9 +109,11 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     speechSynthesis.cancel()
     providerContext?.close().catch(()=>{})
     providerContext=null
+    providerAnalyser=null
     for (const n of pcm) n.stop()
     pcm.clear();
     next = 0;
+    if (audioFx) audioFx.ttsEnd()
     state(false)
   }
 
@@ -91,7 +125,14 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     const id = voiceId,
       u = queue.shift()
     state(true);
+    u.onstart = () => {
+      if (id === voiceId && !u.provider && audioFx) audioFx.ttsStart()
+    }
+    u.onboundary = () => {
+      if (id === voiceId && !u.provider && audioFx) audioFx.ttsBoundary(0.88)
+    }
     u.onend = u.onerror = () => {
+      if (!u.provider && audioFx) audioFx.ttsEnd()
       if (id === voiceId) play()
     };
     if(!u.provider)return speechSynthesis.speak(u)
@@ -105,7 +146,17 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
       const node=context.createBufferSource(),gain=context.createGain()
       node.buffer=buffer
       gain.gain.value=u.volume
-      node.connect(gain);gain.connect(context.destination)
+      if (!providerAnalyser && context.createAnalyser) {
+        providerAnalyser = context.createAnalyser()
+        providerAnalyser.fftSize = 256
+        providerAnalyser.smoothingTimeConstant = 0.65
+      }
+      if (providerAnalyser) {
+        node.connect(gain); gain.connect(providerAnalyser); providerAnalyser.connect(context.destination)
+        ensureFxLoop()
+      } else {
+        node.connect(gain); gain.connect(context.destination)
+      }
       node.onended=u.onend
       node.start()
     }
@@ -151,7 +202,18 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     ints.forEach((x, i) => wave[i] = x / 32768 * s.volume)
     const src = ctx.createBufferSource();
     src.buffer = buf;
-    src.connect(ctx.destination)
+    if (!outAnalyser && ctx.createAnalyser) {
+      outAnalyser = ctx.createAnalyser()
+      outAnalyser.fftSize = 256
+      outAnalyser.smoothingTimeConstant = 0.65
+      outAnalyser.connect(ctx.destination)
+    }
+    if (outAnalyser) {
+      src.connect(outAnalyser)
+      ensureFxLoop()
+    } else {
+      src.connect(ctx.destination)
+    }
     next = Math.max(next, ctx.currentTime + .025);
     src.start(next);
     next += buf.duration
@@ -168,6 +230,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
     onLevel(0)
     processor?.disconnect();
     mic?.disconnect();
+    micAnalyser = null
+    outAnalyser = null
+    stopFxLoop()
     stream?.getTracks().forEach(t => t.stop())
     stream = null;
     processor = null;
@@ -211,6 +276,13 @@ function voiceMedia(call, onTalk, onLevel = () => {}) {
       await ctx.resume()
       if (token !== epoch) return
       mic = ctx.createMediaStreamSource(stream);
+      if (ctx.createAnalyser) {
+        micAnalyser = ctx.createAnalyser()
+        micAnalyser.fftSize = 256
+        micAnalyser.smoothingTimeConstant = 0.65
+        mic.connect(micAnalyser)
+        ensureFxLoop()
+      }
       processor = ctx.createScriptProcessor(1024, 1, 1)
       const parts = [];
       let count = 0

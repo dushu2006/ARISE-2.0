@@ -211,7 +211,7 @@ function parsePlan(text) {
   }
 }
 const tools =
-  'open <installed app>, open <site name>, search google for <query>, search youtube for <query>, research <topic>, press <ctrl+key>, click <exact accessible label>, type <literal text>, scroll down, scroll up, smaller, maximize, minimize, screenshot, screen <visual question>, play <title> on youtube, brightness <percentage>, open <name> settings, create document <name>: <content>, create pdf <name>: <content>, remind me in 5 minutes to <message>, message <name>: <text>, save note <name>: <text>, create spreadsheet <name>: <CSV data>, read file <relative path>, list files, or an installed shortcut phrase'
+  'open <installed app>, open <site name>, search google for <query>, search youtube for <query>, research <topic>, press <ctrl+key>, click <exact accessible label>, click <x,y>, double click, right click, type <literal text>, scroll down, scroll up, smaller, maximize, minimize, screenshot, screen <visual question>, play <title> on youtube, brightness <percentage>, open <name> settings, create document <name>: <content>, create pdf <name>: <content>, remind me in 5 minutes to <message>, message <name>: <text>, save note <name>: <text>, create spreadsheet <name>: <CSV data>, read file <relative path>, list files, or an installed shortcut phrase'
 
 function prompt(s, memory, history, user, plan = false, extra = '') {
   return [{

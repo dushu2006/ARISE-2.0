@@ -135,8 +135,14 @@ class Runtime {
       this.state(j, paused ? 'paused' : 'running')
     }
   }
-  state(j, status, detail = '') {
+  state(j, status, detail = '', progress) {
     this.store.task(j.id, j.goal, status, detail);
+    this.emit('taskState', {
+      id: j.id,
+      status,
+      detail,
+      progress: typeof progress === 'number' ? progress : undefined
+    })
     this.emit('update')
   }
   async gate(j) {
@@ -383,7 +389,8 @@ class Runtime {
       const command = commands[i],
         step = parse(command)
       if (denied.has(step.action)) throw Error('Window or command changed. Remaining actions stopped.')
-      this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110))
+      this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110),
+        (i + 1) / commands.length)
       if (['document', 'pdf', 'note', 'spreadsheet'].includes(step.action) && command.includes('{{result}}') &&
         step.value.text.includes('{{result}}')) {
         if (!results.length) throw Error('Missing input for document generation.')
@@ -485,7 +492,9 @@ class Runtime {
       this.desktopOwner = j.id
       try {
         if (a === 'keys' && !validForContext(v, t)) throw Error('Use the app’s own command for that shortcut.')
-        if (['click', 'point'].includes(a) && t && s.vision && eligibleProfiles(s, true).length &&
+        const hasLabel = typeof v === 'string' || (v && typeof v === 'object' && typeof v.label === 'string')
+        const targetLabel = typeof v === 'string' ? v : v?.label
+        if (['click', 'point'].includes(a) && hasLabel && t && s.vision && eligibleProfiles(s, true).length &&
           this.win.capture && this.win.bounds && this.win.toScreenPoint) {
           step = {
             ...step,
@@ -495,13 +504,13 @@ class Runtime {
                 (live && ((!live.realtime && s.liveVision) || live.approved))
               if (!trusted) {
                 const recipients = screenRecipients(s)
-                await this.consent(j, 'UI Automation could not find “' + v + '”. Send a screenshot to ' +
+                await this.consent(j, 'UI Automation could not find “' + targetLabel + '”. Send a screenshot to ' +
                   recipients + ' to locate it visually?', live)
               }
               const frame = await this.win.capture(t, signal, s.display)
               const box = this.win.bounds(t.handle)
               const raw = await this.chat(j,
-                'Find the exact visible UI element labeled or described as ' + JSON.stringify(v) +
+                'Find the exact visible UI element labeled or described as ' + JSON.stringify(targetLabel) +
                 ' inside the window ' + JSON.stringify(t.title) + ' (' + t.exe + '). ' +
                 'Return ONLY JSON: {"found":true,"x":<0-1000>,"y":<0-1000>} where x and y are normalized 0..1000 coordinates of the center of that element in the full screenshot, or {"found":false} if not clearly visible.',
                 false,

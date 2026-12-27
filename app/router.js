@@ -73,6 +73,14 @@ const phrases = {
   'ఆపు': 'stop'
 }
 const normalize = s => s.trim().toLowerCase().replace(/\s+/g, ' ').replace(/[.!?]+$/, '')
+const parseCoords = text => {
+  const cm = /^(-?\d{1,5})\s*(?:,\s*|\s+)(-?\d{1,5})$/.exec(text)
+  if (!cm) return null
+  const x = Number(cm[1]), y = Number(cm[2])
+  if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 32767 || Math.abs(y) > 32767) return null
+  return { x, y }
+}
+
 const direct = (action, value) => ({
   action,
   value
@@ -193,6 +201,24 @@ function route(raw, scope = 'general', custom = {}) {
     return direct('vision', s)
   if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
     return direct('vision', m[1] || 'Describe the visible window and any errors.')
+  if ((m = /^(double|right)[ -]click(?: (?:on |at )?(?:here|there|it|the target|current (?:position|spot|cursor)))?$/.exec(s)))
+    return direct('click', {
+      cursor: true,
+      button: m[1] === 'right' ? 'right' : 'left',
+      count: m[1] === 'double' ? 2 : 1
+    })
+  if ((m = /^(double|right)[ -]click(?: (?:on|at))? (?:the )?(.+)$/.exec(s))) {
+    const coords = parseCoords(m[2])
+    const opts = { button: m[1] === 'right' ? 'right' : 'left', count: m[1] === 'double' ? 2 : 1 }
+    if (coords) return direct('click', { ...coords, ...opts })
+    return direct('click', { label: m[2].replace(/^chat\s+/i, ''), ...opts })
+  }
+  if ((m = /^(?:click(?: (?:on|at))?|point (?:to|at)) (?:the )?(-?\d{1,5}\s*(?:,\s*|\s+)-?\d{1,5})$/.exec(s))) {
+    const coords = parseCoords(m[1])
+    if (coords) return direct(s.startsWith('point') ? 'point' : 'click', coords)
+  }
+  if (/^click (?:here|there|it|current (?:position|spot|cursor))$/.test(s))
+    return direct('click', { cursor: true, button: 'left', count: 1 })
   if ((m = /^(?:click(?: on)?|press (?:the )?button|point (?:to|at)) (?:the )?(.+)$/.exec(s))) return direct(s.startsWith(
     'point') ? 'point' : 'click', m[1].replace(/^chat\s+/i, ''))
   if ((m = /^(?:open |launch )?(?:a )?new (chatgpt|gemini|claude|deepseek) chat$/.exec(s))) return direct('site',
@@ -249,6 +275,8 @@ function route(raw, scope = 'general', custom = {}) {
   const quick = shortcut(s, 'win32')
   if (quick?.action === 'scroll') return direct('scroll', Math.min(3000, Math.max(-3000, quick.dy)))
   if (quick?.action === 'press') return direct('keys', quick.text)
+  if (quick?.action === 'double_click') return direct('click', { cursor: true, button: 'left', count: 2 })
+  if (quick?.action === 'right_click') return direct('click', { cursor: true, button: 'right', count: 1 })
   if (/^(?:how (?:do|can|to)|why|explain|what|where|who|when|do not|don't|never)\b/.test(s)) return direct(
     'answer', original)
   return direct('model', original)

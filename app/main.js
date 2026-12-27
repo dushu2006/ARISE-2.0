@@ -88,9 +88,9 @@ function floating(show = false) {
   const s = prefs()
   const busy = active.size || speaking || !['off', 'wake'].includes(voice.mode)
   if (hidden && !show || !busy && !show && s.autoHide && !expanded) return orb.hide()
-  const side = s.size + 24,
+  const side = Math.round(Math.max(96, s.size) * 1.38),
     width = expanded ? 440 : side,
-    height = expanded ? Math.min(408, screen.getPrimaryDisplay().workArea.height) : side
+    height = expanded ? Math.min(460, screen.getPrimaryDisplay().workArea.height) : side
   const a = screen.getDisplayNearestPoint(dragPos || screen.getCursorScreenPoint()).workArea
   const x = Math.round(Math.min(a.x + a.width - width, Math.max(a.x, (dragPos?.x ?? a.x + a.width / 2) - width /
     2)))
@@ -277,6 +277,10 @@ function emit(event, data) {
     if (!['off', 'wake'].includes(data)) hidden = false;
     floating()
   }
+  if (event === 'taskState') {
+    if (data?.status === 'approval') hidden = false
+    floating()
+  }
   if (event === 'silence') sendBoth('config', store.public())
   if (['audioStop', 'pcm', 'capture', 'audioInterrupt'].includes(event)) send(home, event, data)
   else sendBoth(event, data)
@@ -379,18 +383,26 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions'
+      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
+      'particlesEnabled', 'particlePointer', 'particlePowerSave'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
   for (const k of ['name', 'mode', 'voice', 'locale', 'display', 'modelMode', 'liveModel', 'liveVoice', 'whisper', 'microphone',
-      'shortcut', 'realtimeProfile','realtimeModel','realtimeVoice','speechEngine'
+      'shortcut', 'realtimeProfile','realtimeModel','realtimeVoice','speechEngine', 'particleQuality', 'particleColorMode'
     ])
     if (typeof values[k] === 'string') next[k] = values[k].trim().slice(0, 250)
-  if (/^#[a-f\d]{6}$/i.test(values.theme)) next.theme = values.theme
+  for (const k of ['theme', 'particlePrimary', 'particleSecondary'])
+    if (/^#[a-f\d]{6}$/i.test(values[k])) next[k] = values[k]
+  if (!['auto', 'low', 'medium', 'high', 'ultra'].includes(next.particleQuality)) next.particleQuality = 'auto'
+  if (!['arise', 'theme'].includes(next.particleColorMode)) next.particleColorMode = 'arise'
   for (const [k, min, max] of [
       ['volume', 0, 1],
-      ['size', 44, 112],
-      ['rate', 0.6, 1.7]
+      ['size', 64, 280],
+      ['rate', 0.6, 1.7],
+      ['particleGlow', 0.2, 2.0],
+      ['particleSpeed', 0.3, 2.0],
+      ['particleAudioSensitivity', 0.2, 2.5],
+      ['particleIdleMotion', 0.0, 2.0]
     ])
     if (Number.isFinite(values[k])) next[k] = Math.min(max, Math.max(min, values[k]))
   if (!next.vision) next.liveVision = false
@@ -701,7 +713,7 @@ function make(role, options) {
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
-      backgroundThrottling: !['workspace', 'spark'].includes(role),
+      backgroundThrottling: !['workspace', 'spark', 'orb'].includes(role),
       devTools: !app.isPackaged
     }
   })
@@ -804,6 +816,14 @@ function start() {
   def.setPermissionCheckHandler((wc, p, _o, d) => allow(wc, p, d))
   def.setPermissionRequestHandler((wc, p, cb, d) => cb(allow(wc, p, d)))
   ipcMain.handle('arise', ipc)
+  ipcMain.on('arise-fx', (event, name, data) => {
+    if (event.sender !== home?.webContents && event.sender !== orb?.webContents) return
+    if (name === 'audioFx' && orb && !orb.isDestroyed() && orb.isVisible() && !orb.webContents.isDestroyed()) {
+      orb.webContents.send('fx', 'audioFx', data)
+    } else if (name === 'dragFx' && orb && !orb.isDestroyed() && !orb.webContents.isDestroyed()) {
+      orb.webContents.send('fx', 'dragFx', data)
+    }
+  })
   home = make('workspace', {
     width: 1220,
     height: 800,
@@ -813,8 +833,8 @@ function start() {
     autoHideMenuBar: true
   })
   orb = make('orb', {
-    width: 92,
-    height: 92,
+    width: 226,
+    height: 226,
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -823,6 +843,8 @@ function start() {
     skipTaskbar: true,
     focusable: false
   })
+  orb.on('show', () => send(orb, 'fxVisible', true))
+  orb.on('hide', () => send(orb, 'fxVisible', false))
   spark = make('spark', {
     width: 44,
     height: 44,

@@ -33,7 +33,52 @@ let data = {},
   pending = new Set(),
   mic = 'off',
   speaking = false,
-  media, timer, latest = 0
+  media, timer, latest = 0,
+  fxState = null,
+  fxAudio = null,
+  introEngine = null,
+  orbEngine = null,
+  previewPanel = null,
+  previewEngine = null
+
+function particleConfig(cfg) {
+  return {
+    enabled: cfg.particlesEnabled !== false,
+    quality: cfg.particleQuality || 'auto',
+    colorMode: cfg.particleColorMode || 'arise',
+    primaryColor: cfg.particlePrimary || '#f3bc0b',
+    secondaryColor: cfg.particleSecondary || '#ec3e16',
+    glow: Number.isFinite(cfg.particleGlow) ? cfg.particleGlow : 1,
+    speed: Number.isFinite(cfg.particleSpeed) ? cfg.particleSpeed : 1,
+    audioSensitivity: Number.isFinite(cfg.particleAudioSensitivity) ? cfg.particleAudioSensitivity : 1,
+    idleMotion: Number.isFinite(cfg.particleIdleMotion) ? cfg.particleIdleMotion : 1,
+    pointerEnabled: cfg.particlePointer !== false,
+    reduceMotion: !!cfg.reduceMotion,
+    powerSave: !!cfg.particlePowerSave
+  }
+}
+
+function syncParticleConfigs(cfg) {
+  const pc = particleConfig(cfg)
+  introEngine?.updateConfig(pc)
+  orbEngine?.updateConfig(pc)
+  previewEngine?.updateConfig(pc)
+  if (fxState) {
+    const muted = !cfg.talk || (cfg.quiet || 0) > Date.now()
+    fxState.applyEvent('muted', { on: muted })
+  }
+}
+
+function destroyPreview() {
+  if (previewPanel) {
+    previewPanel.destroy()
+    previewPanel = null
+  }
+  if (previewEngine) {
+    previewEngine.destroy()
+    previewEngine = null
+  }
+}
 const element = (tag, txt = '', cls = '') => {
   const e = document.createElement(tag);
   e.textContent = txt;
@@ -117,6 +162,7 @@ function theme(config) {
   document.documentElement.style.setProperty('--a', s.theme)
   document.documentElement.style.setProperty('--size', s.size + 'px')
   document.body.classList.toggle('reduce', s.reduceMotion)
+  syncParticleConfigs(s)
 }
 
 function reflect() {
@@ -151,17 +197,38 @@ function reflect() {
 function chat() {
   const feed = $('feed'),
     near = feed.scrollTop + feed.clientHeight > feed.scrollHeight - 80
-  feed.replaceChildren()
   if (!data.messages.length && !partial) {
+    if ($('intro') && introEngine) {
+      introEngine.setVisible(true)
+      return
+    }
+    feed.replaceChildren()
     const intro = box('');
     intro.id = 'intro'
-    const halo = button('', () => call('listen'), 'halo');
-    halo.title = 'Start voice';
-    halo.setAttribute('aria-label', 'Start voice')
-    const mark = element('span', '', 'mark');
-    mark.append($('logo').content.cloneNode(true));
-    halo.append(mark)
-    intro.append(halo, element('h1', s.name ? 'Ready, ' + s.name + '?' : 'What can I do for you?'), p(
+    const btn = button('', () => call('listen'), 'entity-host');
+    btn.id = 'introEntity'
+    btn.title = 'Start voice'
+    btn.setAttribute('aria-label', 'Start voice')
+    if (s.particlesEnabled !== false && window.AriseParticleEngine && fxState && fxAudio) {
+      const canvas = element('canvas', '', 'entity-canvas')
+      btn.append(canvas)
+      if (introEngine) introEngine.destroy()
+      introEngine = window.AriseParticleEngine.createParticleEngine(canvas, {
+        stateHub: fxState,
+        audio: fxAudio,
+        config: { ...particleConfig(s), scale: 1.08 }
+      })
+      btn.addEventListener('pointermove', e => introEngine?.onPointerMove(e.clientX, e.clientY))
+      btn.addEventListener('pointerleave', () => introEngine?.onPointerLeave())
+      btn.addEventListener('pointerdown', e => introEngine?.onPointerClick(e.clientX, e.clientY))
+      introEngine.start()
+    } else {
+      btn.className = 'halo'
+      const mark = element('span', '', 'mark');
+      mark.append($('logo').content.cloneNode(true));
+      btn.append(mark)
+    }
+    intro.append(btn, element('h1', s.name ? 'Ready, ' + s.name + '?' : 'What can I do for you?'), p(
         'Speak a command or type a request to get started.'),
       row(...[
         ['apps', 'Open an app', 'open '],
@@ -172,7 +239,13 @@ function chat() {
         $('input').focus()
       }, '', i))))
     feed.append(intro)
+    return
   }
+  if (introEngine) {
+    introEngine.destroy()
+    introEngine = null
+  }
+  feed.replaceChildren()
   for (const msg of data.messages) feed.append(element('div', msg.body, 'message ' + msg.role))
   if (partial) feed.append(element('div', partial, 'message assistant partial'))
   if (near || pending.size) feed.scrollTop = feed.scrollHeight
@@ -180,6 +253,8 @@ function chat() {
 
 function navigate(id) {
   if (!Object.hasOwn(tabs, id)) return
+  if (id !== 'settings') destroyPreview()
+  if (id !== 'chat' && introEngine) introEngine.setVisible(false)
   tab = id;
   $('heading').textContent = tabs[id];
   $('chat').hidden = id !== 'chat';
@@ -286,10 +361,72 @@ function draw() {
         p(
           'The wake word uses the Windows default input. Test recognition uses Windows English or the configured local Whisper server.')
         ),
-      panel(h('Appearance'), box('grid', f('theme', 'Accent color', 'color'), f('size', 'Circle size', 'range',
-        [44, 112, 2])), f('autoHide', 'Hide the floating circle when idle', 'checkbox'), f('reduceMotion',
+      panel(h('Appearance'), box('grid', f('theme', 'Accent color', 'color'), f('size', 'Floating entity size', 'range',
+        [64, 280, 4])), f('autoHide', 'Hide the floating entity when idle', 'checkbox'), f('reduceMotion',
         'Reduce animation', 'checkbox'), f('notify', 'Show task notifications', 'checkbox'), f('startup',
         'Open in the background when I sign in', 'checkbox')),
+      (() => {
+        const previewSlot = box('')
+        const togglePreview = button('Open Particle Preview', () => {
+          if (previewPanel) {
+            destroyPreview()
+            previewSlot.replaceChildren()
+            togglePreview.textContent = 'Open Particle Preview'
+            return
+          }
+          if (!window.AriseParticleEngine || !window.createParticlePreviewPanel || !fxState || !fxAudio) {
+            return notice('Particle engine unavailable.')
+          }
+          const canvasEl = element('canvas', '', 'entity-canvas')
+          previewEngine = window.AriseParticleEngine.createParticleEngine(canvasEl, {
+            stateHub: fxState,
+            audio: fxAudio,
+            config: { ...particleConfig(s), scale: 1.0 }
+          })
+          previewPanel = window.createParticlePreviewPanel({
+            h, p, row, box, panel, button, field, canvasEl,
+            stateHub: fxState,
+            audio: fxAudio,
+            engine: previewEngine,
+            getSettings: () => s,
+            onMicTest: () => call('testInput'),
+            onSpeechTest: () => media.say('Testing outgoing audio reactivity across frequencies.', {
+              ...s, talk: true, quiet: 0, rate: fields.rate.val, voice: fields.voice.val
+            })
+          })
+          previewSlot.replaceChildren(previewPanel.el)
+          previewEngine.start()
+          togglePreview.textContent = 'Close Particle Preview'
+        })
+        return panel(
+          h('Particle entity'),
+          p('GPU-accelerated WebGL 2 particle simulation forming the ARISE logo and morphing across live operational states.'),
+          f('particlesEnabled', 'Enable particle visualization', 'checkbox'),
+          box('grid',
+            f('particleQuality', 'Particle quality', 'select', [
+              ['auto', 'Auto (adaptive)'],
+              ['low', 'Low (7,500)'],
+              ['medium', 'Medium (22,000)'],
+              ['high', 'High (50,000)'],
+              ['ultra', 'Ultra (75,000)']
+            ]),
+            f('particleColorMode', 'Color palette', 'select', [
+              ['arise', 'Original ARISE (gold → orange → red)'],
+              ['theme', 'Custom particle colors']
+            ]),
+            f('particlePrimary', 'Primary / apex color', 'color'),
+            f('particleSecondary', 'Secondary / tip color', 'color'),
+            f('particleGlow', 'Glow intensity', 'range', [0.2, 2.0, 0.05]),
+            f('particleSpeed', 'Animation speed', 'range', [0.3, 2.0, 0.05]),
+            f('particleAudioSensitivity', 'Audio reactivity sensitivity', 'range', [0.2, 2.5, 0.05]),
+            f('particleIdleMotion', 'Idle movement intensity', 'range', [0.0, 2.0, 0.05])
+          ),
+          f('particlePointer', 'Respond to mouse hover, click ripples and drag inertia', 'checkbox'),
+          f('particlePowerSave', 'Power-saving mode (lower frame rate and GPU usage)', 'checkbox'),
+          row(togglePreview),
+          previewSlot
+        )
+      })(),
       panel(h('Privacy and learning'), f('localOnly',
           'Offline mode · no online AI, research or website commands', 'checkbox'), p(
           'Applications you launch have their own network settings. Offline mode does not disconnect Windows.'),
@@ -565,28 +702,57 @@ async function initialize() {
   }
   document.querySelectorAll('.mark').forEach(n => n.append($('logo').content.cloneNode(true)))
   document.querySelectorAll('[data-icon]').forEach(i => i.replaceWith(icon(i.dataset.icon)))
+  fxState = window.AriseParticleState?.createStateHub() || null
+  fxAudio = window.AriseAudioFx?.createAudioReactive() || null
   if (role === 'orb') {
     $('companion').hidden = false
     const b = $('bubble');
-    let drag
+    b.replaceChildren()
+    const cfg0 = (await call('get')).config
+    theme(cfg0)
+    if (window.AriseParticleEngine && fxState && fxAudio) {
+      const canvas = element('canvas', '', 'entity-canvas')
+      b.append(canvas)
+      orbEngine = window.AriseParticleEngine.createParticleEngine(canvas, {
+        stateHub: fxState,
+        audio: fxAudio,
+        config: { ...particleConfig(cfg0), scale: 1.0 }
+      })
+      orbEngine.start()
+    } else {
+      const mark = element('span', '', 'mark')
+      mark.append($('logo').content.cloneNode(true))
+      b.append(mark)
+    }
+    let drag, lastDragX = 0, lastDragY = 0
     b.onpointerdown = e => {
       if (e.button !== 0) return;
+      orbEngine?.onPointerClick(e.clientX, e.clientY)
       drag = {
         x: e.screenX,
         y: e.screenY,
         top: e.clientY,
         moved: false
       };
+      lastDragX = e.screenX
+      lastDragY = e.screenY
       b.setPointerCapture(e.pointerId)
     }
     b.onpointermove = e => {
+      orbEngine?.onPointerMove(e.clientX, e.clientY)
       if (!drag) return;
       if (Math.hypot(e.screenX - drag.x, e.screenY - drag.y) > 4) drag.moved = true;
-      if (drag.moved) call('move', {
-        x: e.screenX,
-        y: e.screenY - drag.top
-      })
+      if (drag.moved) {
+        orbEngine?.injectDrag(e.screenX - lastDragX, e.screenY - lastDragY)
+        lastDragX = e.screenX
+        lastDragY = e.screenY
+        call('move', {
+          x: e.screenX,
+          y: e.screenY - drag.top
+        })
+      }
     }
+    b.onpointerleave = () => orbEngine?.onPointerLeave()
     b.onpointerup = e => {
       if (drag && !drag.moved) call('show');
       drag = null
@@ -606,26 +772,38 @@ async function initialize() {
       })) $(id).onclick = () => call(k)
     window.arise.events((k, v) => {
       if (k === 'float') {
+        $('companion').classList.toggle('is-expanded', !!v.expanded)
         $('companion').querySelector('article').hidden = !v.expanded
         $('quick').textContent = v.lastAnswer || 'No response yet.'
         $('pin').textContent = s.autoHide ? 'Pin' : 'Auto-hide'
         document.body.dataset.state = v.speaking ? 'speak' : !['off', 'wake'].includes(v.mode) ? 'listen' :
           v.working ? 'busy' : 'idle'
+        fxState?.applyEvent('speaking', { on: !!v.speaking })
+        fxState?.applyEvent('mic', { mode: v.mode })
       }
+      if (k === 'awake') fxState?.applyEvent('wake')
+      if (k === 'mic') fxState?.applyEvent('mic', { mode: v })
+      if (k === 'taskState') fxState?.applyEvent('taskState', v)
+      if (k === 'fxVisible') orbEngine?.setVisible(!!v)
+      if (k === 'stop' || k === 'silence') fxState?.applyEvent('stop')
       if (k === 'config') theme(v)
       if (k === 'partial') $('quick').textContent = v.text
       if (k === 'answer') $('quick').textContent = v.text
     })
-    theme((await call('get')).config);
+    window.arise.onFx?.((k, v) => {
+      if (k === 'audioFx') fxAudio?.ingestPacket(v)
+      if (k === 'dragFx' && v) orbEngine?.injectDrag(v.dx || 0, v.dy || 0)
+    })
     return
   }
   media = voiceMedia(call, b => {
     speaking = b;
+    fxState?.applyEvent('speaking', { on: b })
     reflect()
   }, level => {
     const meter = $('inputLevel');
     if (meter) meter.value = level
-  })
+  }, fxAudio, pkt => window.arise.sendFx?.('audioFx', pkt))
   let lastAudio=0,acknowledging=false
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
@@ -686,11 +864,18 @@ async function initialize() {
         }
         break
       }
+      case 'awake':
+        fxState?.applyEvent('wake')
+        break
+      case 'taskState':
+        fxState?.applyEvent('taskState', v)
+        break
       case 'mic':
         if ($('inputFeedback') && ['command', 'whisper', 'transcribing'].includes(v))
           $('inputFeedback').textContent = v === 'transcribing' ? 'Transcribing…' :
           'Listening now. Say a short phrase.'
         mic = v;
+        fxState?.applyEvent('mic', { mode: v })
         reflect();
         break
       case 'elapsed':
@@ -748,6 +933,7 @@ async function initialize() {
       case 'silence':
       case 'audioInterrupt':
         acknowledging=false;lastAudio++;media.clear();
+        fxState?.applyEvent(key === 'audioInterrupt' ? 'interrupted' : 'stop')
         break
       case 'capture':
         media.capture(v);

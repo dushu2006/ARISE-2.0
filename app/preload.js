@@ -13,5 +13,11 @@ contextBridge.exposeInMainWorld('arise', {
     'Invalid operation')),
   events: callback => {
     ipcRenderer.on('view', (_e, name, data) => callback(name, data))
+  },
+  sendFx: (name, data) => {
+    if (name === 'audioFx' || name === 'dragFx') ipcRenderer.send('arise-fx', name, data)
+  },
+  onFx: callback => {
+    ipcRenderer.on('fx', (_e, name, data) => callback(name, data))
   }
 })
