@@ -109,6 +109,17 @@ function regionFractionForDip(dipRect, displayBounds) {
   }
 }
 
+// Redact obvious secrets before on-screen text leaves the machine (e.g.
+// watcher review sent to a provider). Deliberately conservative: emails,
+// credential assignments, SSNs and long card-like digit runs.
+function redactSensitive(text) {
+  return String(text || '')
+    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]')
+    .replace(/\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|token|authorization)\b(\s*[:=]\s*)\S+/gi, '$1$2[redacted]')
+    .replace(/\b\d{3}-\d{2}-\d{4}\b/g, '[ssn]')
+    .replace(/\b\d(?:[ -]?\d){12,18}\b/g, '[card]')
+}
+
 module.exports = {
   choosePerception,
   isReadOriented,
@@ -117,5 +128,6 @@ module.exports = {
   imageToDip,
   dipToImage,
   findTextBox,
-  regionFractionForDip
+  regionFractionForDip,
+  redactSensitive
 }

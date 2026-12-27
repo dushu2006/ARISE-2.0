@@ -8,9 +8,11 @@ const ARISE_STATES = [
   'wake',
   'listening',
   'thinking',
+  'planning',
   'speaking',
   'executing',
   'monitoring',
+  'recovery',
   'completed',
   'error',
   'waiting',
@@ -26,6 +28,7 @@ function createStateHub() {
     listening: false,
     recognizing: false,
     thinking: false,
+    planning: false,
     executing: false,
     monitoring: false,
     speaking: false,
@@ -41,9 +44,11 @@ function createStateHub() {
     idle: 1,
     listening: 0,
     thinking: 0,
+    planning: 0,
     speaking: 0,
     executing: 0,
     monitoring: 0,
+    recovery: 0,
     waiting: 0,
     sleeping: 0
   }
@@ -52,7 +57,8 @@ function createStateHub() {
   const pulses = {
     wake: 0,
     completed: 0,
-    error: 0
+    error: 0,
+    recovery: 0
   }
 
   // Optional manual override used strictly by the development preview panel
@@ -87,9 +93,13 @@ function createStateHub() {
       case 'taskState': {
         const status = payload.status
         if (status === 'planning') {
-          active.thinking = true
+          active.planning = true
+          active.thinking = false
+        } else if (status === 'recovery') {
+          triggerPulse('recovery', 1.2)
         } else if (status === 'running') {
           active.thinking = false
+          active.planning = false
           active.executing = true
           active.monitoring = false
           if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
@@ -100,13 +110,16 @@ function createStateHub() {
           // genuine signal (download, file, process, generation), not
           // actively driving the desktop.
           active.thinking = false
+          active.planning = false
           active.executing = false
           active.monitoring = true
         } else if (status === 'approval') {
           active.waiting = true
           active.thinking = false
+          active.planning = false
         } else if (status === 'completed') {
           active.thinking = false
+          active.planning = false
           active.executing = false
           active.monitoring = false
           active.waiting = false
@@ -114,6 +127,7 @@ function createStateHub() {
           triggerPulse('completed', 1.15)
         } else if (status === 'failed' || status === 'partial' || status === 'unconfirmed') {
           active.thinking = false
+          active.planning = false
           active.executing = false
           active.monitoring = false
           active.waiting = false
@@ -121,6 +135,7 @@ function createStateHub() {
           triggerPulse('error', 1.0)
         } else if (status === 'cancelled') {
           active.thinking = false
+          active.planning = false
           active.executing = false
           active.monitoring = false
           active.waiting = false
@@ -131,13 +146,17 @@ function createStateHub() {
       case 'monitoring':
         active.monitoring = !!payload.on
         break
+      case 'recovery':
+        triggerPulse('recovery', 1.2)
+        break
       case 'jobs': {
         const count = Number(payload.count ?? 0)
         const pendingApproval = !!payload.waiting
         const planning = !!payload.thinking
+        if (payload.planning !== undefined) active.planning = !!payload.planning
         if (payload.watching !== undefined) active.monitoring = !!payload.watching
-        active.executing = count > 0 && !planning && !pendingApproval && !active.monitoring
-        active.thinking = planning
+        active.executing = count > 0 && !planning && !pendingApproval && !active.monitoring && !active.planning
+        active.thinking = planning && !active.planning
         active.waiting = pendingApproval
         if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
           active.progress = clamp01(payload.progress)
@@ -163,6 +182,7 @@ function createStateHub() {
       case 'interrupted':
       case 'stop':
         active.thinking = false
+        active.planning = false
         active.executing = false
         active.monitoring = false
         active.waiting = false
@@ -186,6 +206,7 @@ function createStateHub() {
       if (override.states.has('wake')) pulses.wake = 1.25
       if (override.states.has('completed')) pulses.completed = 1.2
       if (override.states.has('error')) pulses.error = 1.05
+      if (override.states.has('recovery')) pulses.recovery = 1.2
     }
     notify()
   }
@@ -195,6 +216,7 @@ function createStateHub() {
       listening: override.states.has('listening') || override.states.has('wake'),
       recognizing: false,
       thinking: override.states.has('thinking'),
+      planning: override.states.has('planning'),
       executing: override.states.has('executing'),
       monitoring: override.states.has('monitoring'),
       speaking: override.states.has('speaking'),
@@ -207,9 +229,11 @@ function createStateHub() {
       idle: 0,
       listening: 0,
       thinking: 0,
+      planning: 0,
       speaking: 0,
       executing: 0,
       monitoring: 0,
+      recovery: 0,
       waiting: 0,
       sleeping: 0
     }
@@ -226,6 +250,14 @@ function createStateHub() {
     if (src.waiting) {
       t.waiting = 1
       if (src.executing) t.executing = 0.25
+      return t
+    }
+    if (src.planning) {
+      // Planning is its own state (decomposition/replanning), distinct
+      // from thinking (recognition/model inference).
+      t.planning = 1
+      if (src.executing) t.executing = 0.3
+      if (src.listening) t.listening = 0.2
       return t
     }
     if (src.thinking || src.recognizing) {
@@ -264,6 +296,7 @@ function createStateHub() {
     if (pulses.wake > 0.35) return 'wake'
     if (pulses.completed > 0.30) return 'completed'
     const t = targetWeights()
+    if ((pulses.recovery || 0) > 0.6 && t.speaking < 0.5) return 'recovery'
     let best = 'idle'
     let max = -1
     for (const [k, v] of Object.entries(t)) {
@@ -289,6 +322,12 @@ function createStateHub() {
     pulses.wake = Math.max(0, pulses.wake - clampedDt * 1.45)
     pulses.completed = Math.max(0, pulses.completed - clampedDt * 0.92)
     pulses.error = Math.max(0, pulses.error - clampedDt * 1.35)
+    pulses.recovery = Math.max(0, pulses.recovery - clampedDt * 0.45)
+    // Recovery is an overlay weight driven by its pulse, layered over any
+    // primary state (the engine folds it into executing streams).
+    const recoveryTarget = pulses.recovery > 0.2 ? 0.75 : 0
+    weights.recovery += (recoveryTarget - weights.recovery) * alpha
+    if (weights.recovery < 0.001 && recoveryTarget === 0) weights.recovery = 0
     return {
       weights,
       pulses,

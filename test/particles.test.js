@@ -61,10 +61,10 @@ test('Logo geometry preserves exact aspect ratio, symmetry, negative space and g
   assert.ok(interior > 2500 && edge > 1000 && wisp > 250)
 })
 
-test('State hub supports all 11 states, concurrent priorities, pulses and interruptions', () => {
+test('State hub supports all 13 states, concurrent priorities, pulses and interruptions', () => {
   const hub = createStateHub()
-  assert.equal(hub.states.length, 11)
-  for (const s of ['idle', 'wake', 'listening', 'thinking', 'speaking', 'executing', 'monitoring', 'completed', 'error', 'waiting', 'sleeping']) {
+  assert.equal(hub.states.length, 13)
+  for (const s of ['idle', 'wake', 'listening', 'thinking', 'planning', 'speaking', 'executing', 'monitoring', 'recovery', 'completed', 'error', 'waiting', 'sleeping']) {
     assert.ok(ARISE_STATES.includes(s))
   }
 
@@ -85,11 +85,11 @@ test('State hub supports all 11 states, concurrent priorities, pulses and interr
   assert.ok(st.weights.executing > 0.35)
   assert.equal(st.progress, 0.6)
 
-  // Interrupt immediately from thinking -> speaking without blocking
+  // Interrupt immediately from planning -> speaking without blocking
   hub.applyEvent('speaking', { on: false })
   hub.applyEvent('taskState', { status: 'planning' })
   st = hub.step(0.05)
-  assert.ok(st.weights.thinking > 0)
+  assert.ok(st.weights.planning > 0)
   hub.applyEvent('speaking', { on: true })
   st = hub.step(0.05)
   assert.ok(st.weights.speaking > 0)
@@ -197,4 +197,30 @@ test('Monitoring is a distinct state driven by watching tasks', () => {
   hub.setOverride({ states: ['monitoring'] })
   for (let i = 0; i < 120; i++) hub.step(0.05)
   assert.ok(hub.getSnapshot().weights.monitoring > 0.9)
+})
+
+test('Planning is distinct from thinking; recovery pulses and decays', () => {
+  const hub = createStateHub()
+  hub.applyEvent('mic', { mode: 'transcribing' })
+  for (let i = 0; i < 60; i++) hub.step(0.05)
+  assert.equal(hub.getSnapshot().active.recognizing, true)
+  hub.applyEvent('taskState', { status: 'planning' })
+  for (let i = 0; i < 120; i++) hub.step(0.05)
+  let snap = hub.getSnapshot()
+  assert.equal(snap.primary, 'planning')
+  assert.ok(snap.weights.planning > 0.9)
+  assert.ok(snap.weights.thinking < 0.1)
+  // Recovery overlay: pulse drives weight+primary, then decays away.
+  hub.applyEvent('taskState', { status: 'recovery' })
+  snap = hub.getSnapshot()
+  assert.equal(snap.primary, 'recovery')
+  for (let i = 0; i < 10; i++) hub.step(0.05)
+  assert.ok(hub.getSnapshot().weights.recovery > 0.3)
+  for (let i = 0; i < 200; i++) hub.step(0.05)
+  snap = hub.getSnapshot()
+  assert.ok(snap.weights.recovery < 0.05)
+  assert.notEqual(snap.primary, 'recovery')
+  // Running clears planning.
+  hub.applyEvent('taskState', { status: 'running' })
+  assert.equal(hub.getSnapshot().active.planning, false)
 })

@@ -2,6 +2,20 @@
 const {
   randomUUID
 } = require('node:crypto')
+// Persistent provider connections: keep undici sockets alive between calls
+// (TLS handshake per request dominates small-call latency on warm paths).
+// Guarded: if undici is unavailable in the host runtime, fetch defaults apply.
+try {
+  const {
+    Agent,
+    setGlobalDispatcher
+  } = require('undici')
+  setGlobalDispatcher(new Agent({
+    keepAliveTimeout: 60000,
+    keepAliveMaxTimeout: 600000,
+    connections: 8
+  }))
+} catch {}
 const endpoints = {
   Ollama: 'http://127.0.0.1:11434/v1',
   LMStudio: 'http://127.0.0.1:1234/v1',

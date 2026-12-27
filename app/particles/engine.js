@@ -29,6 +29,7 @@ uniform float uIdleMotion;
 uniform float uAudioSens;
 uniform vec4 uW0;       // idle, listening, thinking, speaking
 uniform vec4 uW1;       // executing, waiting, sleeping, progress (-1=indeterminate)
+uniform float uMonitoring; // dedicated monitoring channel (background watch)
 uniform vec3 uPulses;   // wake, completed, error
 uniform vec4 uAudio;    // rms, low, mid, high
 uniform float uSpec[16];
@@ -187,8 +188,18 @@ void main() {
   vec3 sleepP = aLogo.xyz * (0.76 + 0.008 * sin(t * 0.55));
   sleepP.z *= 0.45;
 
+  // ---- H. MONITORING: slow orbital ring sweep while a background
+  // watcher waits on an external signal (calm, periodic, low energy) ----
+  float monAng = s1 * 6.28318 + t * 0.45 + lt * 1.2;
+  float monR = 0.62 + 0.16 * sin(t * 0.7 + s2 * 6.28318);
+  vec3 monP = vec3(
+    cos(monAng) * monR,
+    sin(monAng) * monR * 0.72 + (s0 - 0.5) * 0.05,
+    sin(monAng * 2.0 - t * 0.8) * 0.12
+  );
+
   // ---- COMPOSITE CONCURRENT STATE BLEND ----
-  float wSum = uW0.x + uW0.y + uW0.z + uW0.w + uW1.x + uW1.y + uW1.z;
+  float wSum = uW0.x + uW0.y + uW0.z + uW0.w + uW1.x + uW1.y + uW1.z + uMonitoring;
   float invW = wSum > 0.0001 ? 1.0 / wSum : 1.0;
   vec3 target = (
     idleP * uW0.x +
@@ -197,7 +208,8 @@ void main() {
     speakP * uW0.w +
     execP * uW1.x +
     waitP * uW1.y +
-    sleepP * uW1.z
+    sleepP * uW1.z +
+    monP * uMonitoring
   ) * invW;
 
   // When executing concurrently with speaking/listening, bias a subset of fine particles
@@ -304,6 +316,7 @@ uniform vec3 uSecondaryColor;
 uniform vec4 uW0;             // idle, listening, thinking, speaking
 uniform vec4 uW1;             // executing, waiting, sleeping, progress
 uniform vec3 uPulses;         // wake, completed, error
+uniform float uMonitoring;    // dedicated monitoring channel
 uniform vec4 uAudio;          // rms, low, mid, high
 
 out vec3 vColor;
@@ -340,6 +353,8 @@ void main() {
                     uW1.x * smoothstep(0.0, 0.55, aPos.x * 0.8 + aPos.y * 0.6);
   vec3 themeCol = mix(uPrimaryColor, uSecondaryColor, pow(lt, 0.9));
   vec3 col = mix(baseCol, themeCol, uColorMix);
+  // Monitoring: gentle periodic brightening sweeping outward from centre.
+  col *= 1.0 + uMonitoring * 0.10 * sin(uTime * 2.0 - length(aPos.xy) * 6.0);
 
   // Boost warm golden-orange highlights during energy surges, high-freq speech, or fast flow
   float energy = uAudio.x * (uW0.y + uW0.w) + uPulses.x * 0.9 + uPulses.y * 0.75 + coreBoost * 0.9;
@@ -648,6 +663,7 @@ function createParticleEngine(canvas, options = {}) {
         uAudioSens: gl.getUniformLocation(simProg, 'uAudioSens'),
         uW0: gl.getUniformLocation(simProg, 'uW0'),
         uW1: gl.getUniformLocation(simProg, 'uW1'),
+        uMonitoring: gl.getUniformLocation(simProg, 'uMonitoring'),
         uPulses: gl.getUniformLocation(simProg, 'uPulses'),
         uAudio: gl.getUniformLocation(simProg, 'uAudio'),
         uSpec: gl.getUniformLocation(simProg, 'uSpec[0]'),
@@ -667,6 +683,7 @@ function createParticleEngine(canvas, options = {}) {
         uSecondaryColor: gl.getUniformLocation(renderProg, 'uSecondaryColor'),
         uW0: gl.getUniformLocation(renderProg, 'uW0'),
         uW1: gl.getUniformLocation(renderProg, 'uW1'),
+        uMonitoring: gl.getUniformLocation(renderProg, 'uMonitoring'),
         uPulses: gl.getUniformLocation(renderProg, 'uPulses'),
         uAudio: gl.getUniformLocation(renderProg, 'uAudio')
       }
@@ -777,7 +794,7 @@ function createParticleEngine(canvas, options = {}) {
     simTime += dt
 
     const hub = stateHub ? stateHub.step(dt, speed) : {
-      weights: { idle: 1, listening: 0, thinking: 0, speaking: 0, executing: 0, monitoring: 0, waiting: 0, sleeping: 0 },
+      weights: { idle: 1, listening: 0, thinking: 0, planning: 0, speaking: 0, executing: 0, monitoring: 0, recovery: 0, waiting: 0, sleeping: 0 },
       pulses: { wake: 0, completed: 0, error: 0 },
       primary: 'idle',
       progress: -1
@@ -803,12 +820,7 @@ function createParticleEngine(canvas, options = {}) {
     const aspect = pw / Math.max(1, ph)
     const w = hub.weights
     const p = hub.pulses
-    // Monitoring is a distinct hub state; in the shader it folds into
-    // calm executing streams plus a waiting hover until a dedicated
-    // shader channel is verified on target hardware.
     const mon = w.monitoring || 0
-    const execW = Math.min(1, w.executing + mon * 0.5)
-    const waitW = Math.min(1, w.waiting + mon * 0.3)
 
     if (gl) {
       const next = 1 - ping
@@ -823,7 +835,8 @@ function createParticleEngine(canvas, options = {}) {
       gl.uniform1f(simLocs.uIdleMotion, cfg.reduceMotion ? 0.25 : cfg.idleMotion)
       gl.uniform1f(simLocs.uAudioSens, cfg.audioSensitivity)
       gl.uniform4f(simLocs.uW0, w.idle, w.listening, w.thinking, w.speaking)
-      gl.uniform4f(simLocs.uW1, execW, waitW, w.sleeping, hub.progress)
+      gl.uniform4f(simLocs.uW1, w.executing, w.waiting, w.sleeping, hub.progress)
+      gl.uniform1f(simLocs.uMonitoring, mon)
       gl.uniform3f(simLocs.uPulses, p.wake, p.completed, p.error)
       gl.uniform4f(simLocs.uAudio, aud.rms, aud.low, aud.mid, aud.high)
       gl.uniform1fv(simLocs.uSpec, aud.spectrum)
@@ -857,7 +870,8 @@ function createParticleEngine(canvas, options = {}) {
       gl.uniform3f(renderLocs.uPrimaryColor, pCol[0], pCol[1], pCol[2])
       gl.uniform3f(renderLocs.uSecondaryColor, sCol[0], sCol[1], sCol[2])
       gl.uniform4f(renderLocs.uW0, w.idle, w.listening, w.thinking, w.speaking)
-      gl.uniform4f(renderLocs.uW1, execW, waitW, w.sleeping, hub.progress)
+      gl.uniform4f(renderLocs.uW1, w.executing, w.waiting, w.sleeping, hub.progress)
+      gl.uniform1f(renderLocs.uMonitoring, mon)
       gl.uniform3f(renderLocs.uPulses, p.wake, p.completed, p.error)
       gl.uniform4f(renderLocs.uAudio, aud.rms, aud.low, aud.mid, aud.high)
 

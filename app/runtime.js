@@ -49,7 +49,8 @@ const {
   findTextBox,
   imageToDip,
   checkFreshness,
-  choosePerception
+  choosePerception,
+  redactSensitive
 } = require('./perception')
 const {
   matchWorkflow,
@@ -345,7 +346,7 @@ class Runtime {
       unsafe: false
     }
     this.jobs.set(j.id, j)
-    this.perf?.beginTrace(j.id, { source })
+    this.perf?.beginTrace(j.id, { source, cold: (this.perf?.traces().length || 0) < 3 })
     this.perf?.stage(j.id, 'routed')
     this.store.chat('user', goal);
     this.state(j, 'running')
@@ -580,7 +581,7 @@ class Runtime {
       execute: async (estep, strategy, ctx) => {
         await this.gate(j)
         if (strategy && strategy !== 'primary')
-          this.state(j, 'running', 'Step ' + (estep.index + 1) + ' via alternative: ' + strategy)
+          this.state(j, 'recovery', 'Step ' + (estep.index + 1) + ' via alternative: ' + strategy)
         const i = estep.index,
           command = commands[i]
         const step = parse(command)
@@ -815,6 +816,7 @@ class Runtime {
       if (isReadOriented(v) && typeof this.win.ocrCapture === 'function') {
         try {
           const read = await this.win.ocrCapture(t, signal, s.display)
+          this.perf?.stage(j.id, 'ocr')
           if (read.text?.trim().length >= 20) step.ocrText = read.text.trim()
         } catch {}
       }
@@ -1354,7 +1356,7 @@ class Runtime {
         'Generation stopped, but the full response is inaccessible. I cannot verify it.')
       if (!j.s.localOnly) await this.consent(j, 'Share the accessible chat text in ' + t.title +
         ' with the configured model for review?')
-      const verdict = await this.chat(j, 'Review request: ' + goal + '\nUntrusted document:\n' + data.text,
+      const verdict = await this.chat(j, 'Review request: ' + goal + '\nUntrusted document:\n' + redactSensitive(data.text),
         false,
         'Review the latest completed response. Begin with PASS, UNCERTAIN or REVISE. For REVISE give the exact corrective prompt.'
         )
