@@ -205,13 +205,13 @@ async function complete(s, messages, signal, {
           error.kind = classifyProviderError(res.status)
           const retryAfterS = Number(res.headers?.get?.('retry-after'))
           const retryAfterMs = Number.isFinite(retryAfterS) && retryAfterS > 0 ? retryAfterS * 1000 : 0
-          if (error.kind === 'auth') {
-            // Credential-scoped: rotate to the next key, never punish the
-            // service-level breaker for one bad credential beyond its own.
-            breaker.recordFailure()
+          if (error.kind === 'auth' || error.kind === 'rate-limit') {
+            // Credential-scoped failures (bad key, per-key quota): record
+            // against this credential's breaker and rotate to the next key.
+            breaker.recordFailure(retryAfterMs || undefined)
             continue
           }
-          if (error.kind === 'rate-limit' || error.kind === 'server') {
+          if (error.kind === 'server') {
             // Service outage: record once and stop. Rotating through every
             // credential against a down service only adds load and delay.
             breaker.recordFailure(retryAfterMs || undefined)
@@ -260,11 +260,11 @@ async function complete(s, messages, signal, {
             error = Error(p.provider + ' returned HTTP ' + fallback.status + '. Check key, quota and model access.')
             error.status = fallback.status
             error.kind = classifyProviderError(fallback.status)
-            if (error.kind === 'auth') {
+            if (error.kind === 'auth' || error.kind === 'rate-limit') {
               breaker.recordFailure();
               continue
             }
-            if (error.kind === 'rate-limit' || error.kind === 'server') breaker.recordFailure()
+            if (error.kind === 'server') breaker.recordFailure()
             break
           }
           const rawFallback = await fallback.text()

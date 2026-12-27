@@ -177,6 +177,19 @@ test('complete(): a 401 rotates credentials (credential-scoped failure)', async 
   breakers.clear()
 })
 
+test('complete(): a 429 rotates credentials but records per-credential health', async () => {
+  breakers.clear()
+  const p = localProfile('svc-429', ['limited', 'fresh'])
+  await withFetch((n, options) => n === 1 ? errStatus(429, { 'Retry-After': '5' })() : okJson(), async calls => {
+    const text = await complete({ profiles: [p], localOnly: true, allowFallback: false }, messages, signal())
+    assert.equal(text, 'fine')
+    assert.equal(calls.length, 2)
+    assert.equal(breakers.forProfile(p, 'conversation', 0).status().failures, 1)
+    assert.equal(breakers.forProfile(p, 'conversation', 1).status().failures, 0)
+  })
+  breakers.clear()
+})
+
 test('complete(): fallback disabled never calls the second provider; enabled does', async () => {
   breakers.clear()
   const first = localProfile('first-503', ['k'])
