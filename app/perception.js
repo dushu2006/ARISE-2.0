@@ -33,15 +33,19 @@ function isReadOriented(question) {
 // Captures carry {capturedAt, capturedFor(handle), fingerprint}. A capture
 // is stale when it is too old, belongs to a different window than the one
 // now being acted on, or its fingerprint no longer matches a fresher one.
-function checkFreshness(capture, { now = Date.now(), maxAgeMs = 10000, expectedHandle = null } = {}) {
-  if (!capture) return { fresh: false, reason: 'no capture' }
+function checkFreshness(capture, { now = Date.now(), maxAgeMs = 10000, expectedHandle = null, previous = null } = {}) {
+  if (!capture) return { fresh: false, reason: 'no capture', unchanged: null }
   if (expectedHandle !== null && expectedHandle !== undefined &&
     capture.capturedFor !== undefined && capture.capturedFor !== expectedHandle)
-    return { fresh: false, reason: 'capture belongs to a different window' }
+    return { fresh: false, reason: 'capture belongs to a different window', unchanged: null }
   const age = now - (capture.capturedAt || 0)
   if (!Number.isFinite(age) || age < 0 || age > maxAgeMs)
-    return { fresh: false, reason: 'capture is ' + Math.max(0, Math.round(age || 0)) + 'ms old (limit ' + maxAgeMs + 'ms)' }
-  return { fresh: true, reason: 'fresh' }
+    return { fresh: false, reason: 'capture is ' + Math.max(0, Math.round(age || 0)) + 'ms old (limit ' + maxAgeMs + 'ms)', unchanged: null }
+  // Change detection vs the previous frame of (presumably) the same
+  // window: null when no comparable frame/fingerprint exists.
+  const unchanged = (previous && previous.fingerprint && capture.fingerprint)
+    ? !screenChanged(previous, capture) : null
+  return { fresh: true, reason: 'fresh', unchanged }
 }
 
 function screenChanged(a, b) {

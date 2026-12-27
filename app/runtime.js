@@ -978,10 +978,33 @@ class Runtime {
       case 'open': {
         if (s.localOnly && v === 'browser') throw Error(
           'Offline mode blocks web navigation. Launch a named browser instead.')
+        // Router normalises "open my project (in vscode)" to
+        // open:'project[:editor]'. Resolve it to the newest project folder
+        // (bounded depth-2 scan per language kind) instead of launching an
+        // app literally named "project".
+        if (v === 'project' || (typeof v === 'string' && v.startsWith('project:'))) {
+          const app = v.startsWith('project:') ? v.slice(8) : 'vscode'
+          let best = null
+          for (const kind of ['py', 'js', 'ts', 'java', 'html', 'cpp', 'cs', 'go', 'rs']) {
+            const dir = latestProjectDir(kind)
+            if (!dir) continue
+            let mtimeMs = 0
+            try { mtimeMs = require('node:fs').statSync(dir).mtimeMs } catch {}
+            if (!best || mtimeMs > best.mtimeMs) best = { dir, mtimeMs }
+          }
+          if (!best) throw Error(
+            'I could not find a recent project folder under your home directory.')
+          return this.win.launch(app, s.manual, signal, best.dir)
+        }
         const result = await this.win.launch(v, s.manual, signal, undefined, step.selected);
         if (result.includes('could not confirm')) j.unsafe = true
-        else j.focus=this.win.target()
+        else j.focus = this.win.target()
         return result
+      }
+      case 'close-app': {
+        if (typeof this.win.closeApp !== 'function') throw Error(
+          'Closing an app by name is unavailable on this system.')
+        return this.win.closeApp(v, signal)
       }
       case 'system':
         return (await ps('system', v, signal)).result
@@ -1083,7 +1106,8 @@ class Runtime {
         this.perf?.stage(j.id, 'capture')
         const freshNow = () => checkFreshness(frame, {
           expectedHandle: t?.handle,
-          maxAgeMs: 30000
+          maxAgeMs: 30000,
+          previous: this._lastFrame
         })
         const hasFreshnessMeta = Number.isFinite(frame?.capturedAt) || frame?.capturedFor !== undefined
         if (hasFreshnessMeta && !freshNow().fresh) {
@@ -1092,6 +1116,7 @@ class Runtime {
           if (!again.fresh) throw Error('Screenshot was stale or from another window (' +
             again.reason + '). Nothing was sent or copied.')
         }
+        this._lastFrame = frame
         const {
           image
         } = frame

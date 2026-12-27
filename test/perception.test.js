@@ -207,3 +207,14 @@ test('redactSensitive masks emails, credentials, SSNs and card-like numbers', ()
   assert.equal(redactSensitive(''), '')
   assert.equal(redactSensitive(null), '')
 })
+
+test('checkFreshness reports unchanged vs previous frame fingerprint', () => {
+  const { checkFreshness } = require('../app/perception')
+  const now = Date.now()
+  const prev = { capturedAt: now - 1000, fingerprint: 'abc' }
+  assert.equal(checkFreshness({ capturedAt: now, fingerprint: 'abc' }, { now, previous: prev }).unchanged, true)
+  assert.equal(checkFreshness({ capturedAt: now, fingerprint: 'def' }, { now, previous: prev }).unchanged, false)
+  assert.equal(checkFreshness({ capturedAt: now, fingerprint: 'abc' }, { now }).unchanged, null)
+  assert.equal(checkFreshness({ capturedAt: now, fingerprint: 'abc' }, { now, previous: { capturedAt: now - 5 } }).unchanged, null)
+  assert.equal(checkFreshness(null, { now, previous: prev }).unchanged, null)
+})

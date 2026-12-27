@@ -103,8 +103,8 @@ const CAPABILITIES = [
     lane: 'foreground'
   }),
   C('window-operation', {
-    actions: ['window'],
-    purpose: 'Minimize, maximize, restore, resize, snap or center the target window.',
+    actions: ['window', 'close-app'],
+    purpose: 'Minimize, maximize, restore, resize, snap or center the target window, or gracefully close a named app window (WM_CLOSE; app may prompt to save).',
     args: [{ name: 'op', type: 'string', required: true }, { name: 'percent', type: 'number', required: false }],
     preconditions: ['a target window is selected'],
     expectedEffects: ['window state or geometry matches the operation'],
@@ -351,20 +351,12 @@ const CAPABILITIES = [
   })
 ]
 
-const byId = new Map(CAPABILITIES.map(c => [c.capability, c]))
 const byAction = new Map()
 for (const c of CAPABILITIES)
   for (const a of c.actions || []) byAction.set(a, c)
 
 function forAction(action) {
   return byAction.get(action) || null
-}
-function forCapability(id) {
-  return byId.get(id) || null
-}
-function describe(action) {
-  const c = forAction(action)
-  return c ? { ...c } : null
 }
 function alternativesFor(action) {
   const c = forAction(action)
@@ -383,18 +375,10 @@ function isBackgroundCapable(action) {
   const c = forAction(action)
   return !!c && (c.backgroundCapable === true || c.lane === 'observer')
 }
-function laneFor(action) {
-  const c = forAction(action)
-  return c?.lane || 'foreground'
-}
-
 module.exports = {
   CAPABILITIES,
   forAction,
-  forCapability,
-  describe,
   alternativesFor,
   isRetrySafe,
   isBackgroundCapable,
-  laneFor
 }

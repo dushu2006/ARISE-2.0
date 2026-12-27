@@ -176,6 +176,8 @@ function desktop(electron) {
     winRect = user.func('int GetWindowRect(uintptr_t,void *)')
   const pidFor = user.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const set = user.func('int SetWindowPos(uintptr_t,uintptr_t,int,int,int,int,uint32_t)')
+  const postMsg = user.func('int PostMessageW(uintptr_t,uint32_t,uintptr_t,intptr_t)'),
+    isWindow = user.func('int IsWindow(uintptr_t)')
   const active = user.func('int SetForegroundWindow(uintptr_t)'),
     isMin = user.func('int IsIconic(uintptr_t)'),
     isMax = user.func('int IsZoomed(uintptr_t)'),
@@ -267,6 +269,17 @@ function desktop(electron) {
   }, signal) {
     check(t, signal, false)
     let h = t.handle
+    if (op === 'close') {
+      // Graceful WM_CLOSE: the app gets its own save/confirm prompt if it
+      // wants one. Never TerminateProcess from here (contrast: a watched
+      // browser process exit is observed, not caused, by us).
+      if (!postMsg(h, 0x0010, 0, 0)) throw Error('Windows declined the close request.')
+      await wait(600, null, {
+        signal
+      })
+      if (isWindow(h)) throw Error('The window stayed open — it may be waiting for you to save or confirm.')
+      return 'Window closed.'
+    }
     if (['minimize', 'maximize', 'restore'].includes(op)) {
       show(h, {
         minimize: 6,
@@ -726,7 +739,34 @@ function desktop(electron) {
     child.unref()
     return child.pid
   }
+  const exeAliases = {
+    chrome: 'chrome.exe', 'google chrome': 'chrome.exe',
+    edge: 'msedge.exe', 'microsoft edge': 'msedge.exe',
+    firefox: 'firefox.exe',
+    vscode: 'code.exe', 'vs code': 'code.exe', 'visual studio code': 'code.exe',
+    paint: 'mspaint.exe', mspaint: 'mspaint.exe',
+    notepad: 'notepad.exe', calculator: 'calculator.exe', spotify: 'spotify.exe',
+    discord: 'discord.exe', telegram: 'telegram.exe', steam: 'steam.exe',
+    obsidian: 'obsidian.exe'
+  }
+  // Close a named app's window gracefully (WM_CLOSE — the app may still
+  // prompt to save), then verify the window is actually gone. Never
+  // TerminateProcess: an app that refuses to close is reported, not killed.
+  async function closeApp(name, signal) {
+    signal?.throwIfAborted()
+    const q = String(name || '').trim().toLowerCase().replace(/\.exe$/, '')
+    const candidates = [...new Set([exeAliases[q], q ? q + '.exe' : '',
+      aliases[q] ? exeAliases[aliases[q]] : ''].filter(Boolean))]
+    let w = null
+    for (const c of candidates) { w = findWindow(c); if (w) break }
+    if (!w) throw Error('I could not find a ' + name + ' window to close.')
+    if (!postMsg(w.handle, 0x0010, 0, 0)) throw Error('Windows declined the close request for ' + name + '.')
+    await wait(700, null, { signal })
+    if (findWindow(w.exe)) throw Error('The ' + name + ' window stayed open — it may be waiting for you to save or confirm.')
+    return 'Closed ' + name + '.'
+  }
   return {
+    closeApp,
     spawnWatched,
     processAlive,
     userInput: () => input.typing() || input.pressing(),

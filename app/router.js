@@ -191,6 +191,8 @@ function route(raw, scope = 'general', custom = {}) {
   })
   if ((m = /^(?:fix|update|check|repair) (?:the )?shortcut (?:for )?(.+)$/.exec(s))) return direct('fix', m[1])
   if ((m = /^(?:play|put on) (.+?) on youtube$/.exec(s))) return direct('video', m[1])
+  if ((m = /^(?:find|search) (.+?) videos? on youtube$/.exec(s))) return direct('search', { engine: 'youtube', query: m[1] })
+  if ((m = /^play (.+?) videos?$/.exec(s))) return direct('video', m[1])
   if ((m = /^open (?:google )?chrome and (?:search for |search google for )(.+)$/.exec(s))) return direct(
     'chromeSearch', m[1])
   if (s === 'list files') return direct('list')
@@ -288,7 +290,8 @@ function route(raw, scope = 'general', custom = {}) {
     /\b(?:and then|and search|then|and (?:open|play|go|type|click|send|write|find|do|make|set|close|run))\b/.test(
       m[1])) {
     const name = m[1].replace(/^(?:the |my )/, '').replace(/ app$/, '')
-      .replace(/^(?:browser i normally use|my (?:usual|default) browser|default browser)$/, 'browser')
+      .replace(/^(?:browser i normally use|my (?:usual|default) browser|(?:usual|default) browser)$/, 'browser')
+      .replace(/^(?:latest\s+)?(?:python|javascript|js|java|node|web)?\s*project(?: in (vscode|visual studio code))?$/, (mm, ed) => ed ? 'project:' + ed : 'project')
     if (Object.hasOwn(sites, name)) return direct('site', name)
     if (name === 'settings' || (name.endsWith(' settings') && Object.hasOwn(settings, name.slice(0, -9))))
     return direct('settings', name === 'settings' ? name : name.slice(0, -9))
@@ -296,11 +299,18 @@ function route(raw, scope = 'general', custom = {}) {
   }
   if ((m = /^(.+?) (?:open chey(?:i)?|తెరువు)$/.exec(s))) return direct('open', m[1])
   if ((m =
-      /^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/
+      /^(?:make (?:it|this|this window) (?:a little |a bit |even )?|resize (?:the )?window |a little |even )?(minimi[zs]e|maximi[zs]e|restore|smaller|bigger|larger|shrink|expand|snap left|snap right|center|centre|close)(?: (?:this|it|the|current))?(?: window)?(?: (?:by )?(\d{1,2})(?:%| percent))?$/
       .exec(s))) return direct('window', {
     op: m[1].replace('ise', 'ize').replace('centre', 'center'),
     percent: Number(m[2] || 12)
   })
+  if (/^(?:switch (?:to )?(?:the )?(?:next )?window|alt[ -]tab)$/.test(s)) return direct('keys', 'alt+tab')
+  if (/^(?:lock (?:my )?(?:pc|computer|laptop)|lock screen)$/.test(s)) return direct('keys', 'meta+l')
+  if ((m = /^(?:close|quit|exit) (.+)$/.exec(s)) &&
+    !/^(?:this|the|current|it)(?: window)?$/.test(m[1]) && !m[1].endsWith(' window')) {
+    const app = m[1].trim().replace(/^(?:the|my) /, '').replace(/ app$/, '').trim()
+    if (app && app !== 'app') return direct('close-app', app)
+  }
   if (
     /^(?:time|date|what time is it|what is the date|system status|battery status|list apps|refresh apps|list tasks|list skills|what do you remember|what did i (?:say|ask)|check shortcuts)$/
     .test(s)) return direct('info', s)
@@ -314,6 +324,8 @@ function route(raw, scope = 'general', custom = {}) {
   if (quick?.action === 'press') return direct('keys', quick.text)
   if (quick?.action === 'double_click') return direct('click', { cursor: true, button: 'left', count: 2 })
   if (quick?.action === 'right_click') return direct('click', { cursor: true, button: 'right', count: 1 })
+  if ((m = /^go to (.+)$/.exec(s)) && Object.hasOwn(sites, m[1])) return direct('site', m[1])
+  if (/\bon (?:my |the )?screen\b/.test(s) && /explain|read|describe|what|error/i.test(s)) return direct('vision', original)
   if (/^(?:how (?:do|can|to)|why|explain|what|where|who|when|do not|don't|never)\b/.test(s)) return direct(
     'answer', original)
   return direct('model', original)
