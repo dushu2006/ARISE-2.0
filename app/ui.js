@@ -342,7 +342,7 @@ function draw() {
           ['', 'Default English voice'], ...speechSynthesis.getVoices().map(v => v.name)
         ]), f('rate', 'Speaking speed', 'range', [.6, 1.7, .05]), f('volume', 'Volume', 'range', [0, 1, .05]),
           f('micSensitivity', 'Microphone sensitivity (higher = louder voice needed)', 'range', [.5, 2, .1])),
-        f('talk', 'Speak answers aloud', 'checkbox'), f('wake',
+        f('talk', 'Speak answers aloud', 'checkbox'), f('speechMuted', 'Mute speech only — microphone and tasks keep working', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
           'Pause after the wake word. With Live enabled the next microphone session streams to your selected voice provider. End voice disconnects it.'
@@ -403,9 +403,9 @@ function draw() {
             engine: previewEngine,
             getSettings: () => s,
             onMicTest: () => call('testInput'),
-            onSpeechTest: () => media.say('Testing outgoing audio reactivity across frequencies.', {
-              ...s, talk: true, quiet: 0, rate: fields.rate.val, voice: fields.voice.val
-            })
+            onSpeechTest: () => { media.setSpeechSuppressed?.(false); media.say('Testing outgoing audio reactivity across frequencies.', {
+              ...s, talk: true, speechMuted: false, quiet: 0, rate: fields.rate.val, voice: fields.voice.val
+            }) }
           })
           previewSlot.replaceChildren(previewPanel.el)
           previewEngine.start()
@@ -460,13 +460,14 @@ function draw() {
           'Try other eligible profiles if the selected provider fails', 'checkbox')),
       row(button('Save settings', () => save('save', Object.fromEntries(Object.entries(fields).map(([k, x]) => [
         k, x.val
-      ]))), 'primary'), button('Test speech', () => media.say('I’m ready. What would you like to do?', {
+      ]))), 'primary'), button('Test speech', () => { media.setSpeechSuppressed?.(false); media.say('I’m ready. What would you like to do?', {
         ...s,
         talk: true,
+        speechMuted: false,
         quiet: 0,
         rate: fields.rate.val,
         voice: fields.voice.val
-      })), button('End quiet time', () => save('silence')), button('Quit ARISE', () => call('quit'))))
+      }) }), button('End quiet time', () => save('silence')), button('Quit ARISE', () => call('quit'))))
   }
   if (tab === 'models') {
     intro('AI connections',
@@ -687,7 +688,10 @@ function submit(t) {
   navigate('chat');
   $('input').value = '';
   $('input').style.height = ''
-  call('command', t)
+  // One id per submitted command: retransmits/double-submits of this exact
+  // submission are deduped in the runtime; a fresh submit is a new command.
+  const id = window.crypto?.randomUUID ? crypto.randomUUID() : 'req-' + Date.now() + '-' + Math.random()
+  call('command', { text: t, id })
 }
 
 async function initialize() {
@@ -950,6 +954,16 @@ async function initialize() {
         break
       case 'tab':
         navigate(v);
+        break
+      case 'stopSpeech':
+        // Hard stop: clear current audio and suppress late audio until the
+        // next spoken turn (capture re-enables it in the media layer).
+        ackGuard?.invalidate();
+        acknowledging=false;lastAudio++;media.setSpeechSuppressed?.(true);
+        fxState?.applyEvent('stop')
+        break
+      case 'clarify':
+        notice(typeof v === 'string' ? v : v?.text || 'Should I cancel the running task or just stay quiet?')
         break
       case 'stop':
       case 'silence':

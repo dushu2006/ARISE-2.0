@@ -245,24 +245,23 @@ function emit(event, data) {
     } else if (data === 'hide answer') {
       expanded = false;
       floating()
-    } else if (['unmute voice', 'resume speaking'].includes(data)) {
-      store.set('settings', {
-        ...prefs(),
-        talk: true,
-        quiet: 0
-      });
+    } else if (['speech-unmute', 'unmute voice', 'resume speaking'].includes(data)) {
+      // Runtime already cleared speechMuted/quiet in settings; just refresh UI.
       sendBoth('config', store.public())
+    } else if (data === 'speech-mute') {
+      sendBoth('stopSpeech');
+      sendBoth('config', store.public())
+    } else if (data === 'stop-speaking') {
+      sendBoth('stopSpeech')
     } else if (data === 'end voice') {
       setImmediate(() => {
         voice.idle()
         sendBoth('stop')
       })
     } else if (['stop speaking', 'be quiet', 'mute voice'].includes(data)) {
-      if (data !== 'stop speaking') store.set('settings', {
-        ...prefs(),
-        talk: false
-      })
-      sendBoth('silence');
+      // Legacy values (no longer routed): stop speech without flipping the
+      // user's 'talk' preference off permanently.
+      sendBoth('stopSpeech');
       sendBoth('config', store.public())
     }
   }
@@ -396,7 +395,7 @@ function settings(values) {
     next = {
       ...s
     }
-  for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
+  for (const k of ['wake', 'talk', 'speechMuted', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
       'startup', 'learn', 'autoLearn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
       'particlesEnabled', 'particlePointer', 'particlePowerSave', 'taskStartAck', 'announceCompletion',
       'announceProgress'
@@ -479,11 +478,17 @@ async function ipc(event, key, value) {
       return
     case 'command':
       if (typeof value === 'string') return rt.run(value);
+      if (value && typeof value.text === 'string' && value.text.trim())
+        return rt.run(value.text, 'direct', null, null, {
+          requestId: String(value.id || ''),
+          sessionId: 'ui'
+        });
       break
     case 'stop':
       rt.abort(value || undefined);
       if (!value) {
         voice.idle();
+        sendBoth('stopSpeech');
         emit('stop')
       }
       return
@@ -832,14 +837,19 @@ function start() {
     }),
     pdf,
     research: browser(electron),
-    external: url => shell.openExternal(url)
+    external: url => shell.openExternal(url),
+    hooks: {
+      isSpeaking: () => speaking,
+      stopSpeech: () => sendBoth('stopSpeech'),
+      setMicMuted: muted => voice?.setMicMuted(muted)
+    }
   })
   if(!smoke)require('./whisper').warm(prefs())
   // Continue a plan interrupted by a crash/restart, if one was persisted.
   // Fire-and-forget: resumePendingPlans reports honestly and always clears
   // the pending snapshot, so it cannot loop across restarts.
   rt.resumePendingPlans?.().catch(() => {})
-  voice = new Voice(store, emit, (q, source, liveSession) => rt.run(q, source, null, liveSession))
+  voice = new Voice(store, emit, (q, source, liveSession, options) => rt.run(q, source, null, liveSession, options))
   const def = session.defaultSession
   const allow = (wc, p, d) => wc === home?.webContents && p === 'media' && (!d?.mediaTypes || d.mediaTypes.every(
     t => t === 'audio'))

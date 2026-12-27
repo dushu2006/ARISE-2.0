@@ -75,3 +75,22 @@ capabilities exports were removed after a caller audit;
 `checkFreshness` now reports fingerprint change vs the previous frame.
 Suite: 225/225 simulated tier. Windows/packaged gates remain BLOCKED
 off-Windows by design — see `docs/PASS3_FINAL_REPORT.md`.
+
+## Pass-4 addendum (2026-12-27, Windows-reported bugs)
+
+Duplicate execution: an execution ledger (`app/requests.js`) keys work by
+provider toolCallId, Voice utteranceId, renderer requestId, then Live turn;
+Gemini Live and Realtime claim calls before any local fallback, honour
+provider cancellation with per-call abort signals, and no longer tear the
+session down on tool errors. Close targeting: full window enumeration with
+exe-path/class identity and a scored pure matcher
+(`resolveCloseTargets`) handles packaged apps under
+ApplicationFrameHost by exact title; ties refuse, missing targets close
+nothing, Alt+F4 fallbacks (catalog binding and engine alternative) removed,
+verification is handle-scoped. Live screen reading reuses the workspace
+vision pipeline, answers failures as tool results instead of ending the
+session, and delivers local recovery results back into the Live turn in
+the selected voice. Voice control split into speech mute / unmute,
+stop-speaking, microphone mute, cancel-task, cancel-all and contextual
+bare stop with visual clarification. Suite: 258/258 simulated tier;
+Windows gates BLOCKED=20 off-Windows. See `docs/WINDOWS_FIX_REPORT.md`.

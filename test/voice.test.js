@@ -165,7 +165,11 @@ test('Simultaneous Live requests for the same view share a capture and answer bo
     assert.deepEqual(sent.filter(m => m.toolResponse).map(m => m.toolResponse.functionResponses[0].id), [
       'x', 'y'
     ])
+    // Same-turn repeats never re-execute; a new turn (turnComplete) may.
     send('z')
+    assert.equal(jobs.length, 1)
+    ws.emit('message', JSON.stringify({ serverContent: { turnComplete: true } }))
+    send('z2')
     assert.equal(jobs.length, 2)
     voice.reset()
     assert.equal(jobs[1].session.signal.aborted, true)

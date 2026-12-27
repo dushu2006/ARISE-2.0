@@ -158,6 +158,68 @@ function rankCandidates(list, query) {
   return pool.sort((a, b) => candidatePriority(a) - candidatePriority(b))
 }
 
+// --- Close-target identity resolution (pure helpers, unit-tested) -----
+// Modern Windows apps are often packaged (MSIX/UWP): their windows are
+// hosted by ApplicationFrameHost.exe, so the process executable alone does
+// not identify the app. Paint/Calculator/Notepad/Settings on Windows 11 are
+// in this class. Matching therefore combines, in confidence order: exact
+// executable basename (classic Win32 apps), ApplicationFrameHost + exact
+// window title (packaged apps), then exact/leading title matches.
+const CLOSE_EXE_ALIASES = {
+  calculator: ['calculator.exe', 'calculatorapp.exe'],
+  paint: ['mspaint.exe', 'paintapp.exe'],
+  notepad: ['notepad.exe'],
+  settings: ['systemsettings.exe'],
+  chrome: ['chrome.exe'],
+  'google chrome': ['chrome.exe'],
+  edge: ['msedge.exe'],
+  'microsoft edge': ['msedge.exe'],
+  firefox: ['firefox.exe'],
+  vscode: ['code.exe'],
+  'vs code': ['code.exe'],
+  'visual studio code': ['code.exe'],
+  spotify: ['spotify.exe'],
+  discord: ['discord.exe'],
+  telegram: ['telegram.exe'],
+  steam: ['steam.exe'],
+  obsidian: ['obsidian.exe'],
+  explorer: ['explorer.exe']
+}
+function closeExeNames(name, extra = []) {
+  const q = normalize(name).replace(/\.exe$/, '')
+  const set = new Set()
+  for (const e of CLOSE_EXE_ALIASES[q] || []) set.add(e)
+  const alias = aliases[q]
+  if (alias) for (const e of CLOSE_EXE_ALIASES[alias] || []) set.add(e)
+  for (const e of extra) {
+    const x = String(e || '').trim().toLowerCase().replace(/\.exe$/, '')
+    if (x) set.add(x + '.exe')
+  }
+  if (q) set.add(q + '.exe')
+  return set
+}
+function windowMatchScore(w, name, exeNames) {
+  if (!w) return 0
+  const q = normalize(name).replace(/\.exe$/, '')
+  const exeBase = String(w.exe || String(w.exePath || '').split(/[\\/]/).pop() || '').toLowerCase()
+  const title = normalize(w.title || '')
+  if (exeNames.has(exeBase)) return 100
+  if (exeBase === 'applicationframehost.exe') return title === q ? 95 : 0
+  if (q.length >= 3 && title === q) return 80
+  if (q.length >= 3 && title.startsWith(q + ' ')) return 50
+  return 0
+}
+// All windows that plausibly belong to the named app, best first. Callers
+// must refuse to guess between tied top scores — closing the wrong window
+// (e.g. whatever is foreground) is the failure this prevents.
+function resolveCloseTargets(windows, name, extraExes = []) {
+  const exeNames = closeExeNames(name, extraExes)
+  return (windows || [])
+    .map(w => ({ ...w, score: windowMatchScore(w, name, exeNames) }))
+    .filter(w => w.score > 0)
+    .sort((a, b) => b.score - a.score)
+}
+
 function desktop(electron) {
   const {
     screen,
@@ -176,6 +238,7 @@ function desktop(electron) {
     winRect = user.func('int GetWindowRect(uintptr_t,void *)')
   const pidFor = user.func('uint32_t GetWindowThreadProcessId(uintptr_t, _Out_ uint32_t *)')
   const set = user.func('int SetWindowPos(uintptr_t,uintptr_t,int,int,int,int,uint32_t)')
+  const getClass = user.func('int GetClassNameW(uintptr_t,void *,int)')
   const postMsg = user.func('int PostMessageW(uintptr_t,uint32_t,uintptr_t,intptr_t)'),
     isWindow = user.func('int IsWindow(uintptr_t)')
   const active = user.func('int SetForegroundWindow(uintptr_t)'),
@@ -207,22 +270,45 @@ function desktop(electron) {
       t = Buffer.alloc(4096)
     pidFor(handle, p)
     const title = t.toString('utf16le', 0, Math.max(0, getText(handle, t, 2048)) * 2)
-    let exe = ''
+    let exe = '',
+      exePath = ''
     const proc = open(4096, 0, p[0])
     if (proc) try {
       const b = Buffer.alloc(65536),
         n = [32768];
-      if (image(proc, 0, b, n)) exe = path.basename(b.toString('utf16le', 0, n[0] * 2))
+      if (image(proc, 0, b, n)) exePath = b.toString('utf16le', 0, n[0] * 2)
     } finally {
       close(proc)
     }
+    if (exePath) exe = path.basename(exePath)
+    let className = ''
+    try {
+      const cb = Buffer.alloc(512),
+        cn = getClass(handle, cb, 256)
+      if (cn > 0) className = cb.toString('utf16le', 0, cn * 2)
+    } catch {}
     return {
       handle,
       pid: p[0],
       title,
       exe,
+      exePath,
+      className,
       scope: context(exe, title)
     }
+  }
+  // Every visible top-level window (including minimized ones) with full
+  // identity: handle, pid, title, exe basename, full exe path, class name.
+  function enumerateWindows() {
+    const out = []
+    for (let h = Number(topWin(0)), n = 0; h && n < 500; h = Number(nextWin(h, 2)), n++) {
+      if (!isVisible(h)) continue
+      try {
+        const w = inspect(h)
+        if (w.pid && w.pid !== process.pid) out.push(w)
+      } catch {}
+    }
+    return out
   }
   function findWindow(exeName) {
     const wanted = String(exeName || '').toLowerCase()
@@ -654,13 +740,10 @@ function desktop(electron) {
         }
       }
       check(t, signal)
-      const point = {
-        x: Math.round(p.x),
-        y: Math.round(p.y)
-      }
+      let point = { x: Math.round(p.x), y: Math.round(p.y) }
       if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) throw Error('No unique visible control.')
-      const dip = screen.screenToDipPoint(point)
-      const displayBounds = screen.getDisplayNearestPoint(dip).bounds
+      let dip = screen.screenToDipPoint(point)
+      let displayBounds = screen.getDisplayNearestPoint(dip).bounds
       spark({
         x: dip.x,
         y: dip.y,
@@ -672,6 +755,25 @@ function desktop(electron) {
         signal
       })
       check(t, signal)
+      // Re-verify a label-located target immediately before clicking: the
+      // UI may have moved or rebuilt during the pointer move. A stale
+      // point is never clicked blindly.
+      if (action === 'click' && label && !useCursor && !hasCoords) {
+        let fresh = null
+        try {
+          fresh = await ps('access', { ...t, op: 'find', label }, signal)
+        } catch (e) {
+          if (step.fallbackLocate) {
+            fresh = await step.fallbackLocate(e)
+          } else throw Error('The target “' + label + '” is no longer present, so nothing was clicked.')
+        }
+        if (!fresh || !Number.isFinite(fresh.x) || !Number.isFinite(fresh.y))
+          throw Error('The target “' + label + '” is no longer present, so nothing was clicked.')
+        point = { x: Math.round(fresh.x), y: Math.round(fresh.y) }
+        dip = screen.screenToDipPoint(point)
+        displayBounds = screen.getDisplayNearestPoint(dip).bounds
+        check(t, signal)
+      }
       if (action === 'click') {
         const previous = useCursor ? null : input.cursorPos?.()
         input.click(point, button, count)
@@ -739,31 +841,51 @@ function desktop(electron) {
     child.unref()
     return child.pid
   }
-  const exeAliases = {
-    chrome: 'chrome.exe', 'google chrome': 'chrome.exe',
-    edge: 'msedge.exe', 'microsoft edge': 'msedge.exe',
-    firefox: 'firefox.exe',
-    vscode: 'code.exe', 'vs code': 'code.exe', 'visual studio code': 'code.exe',
-    paint: 'mspaint.exe', mspaint: 'mspaint.exe',
-    notepad: 'notepad.exe', calculator: 'calculator.exe', spotify: 'spotify.exe',
-    discord: 'discord.exe', telegram: 'telegram.exe', steam: 'steam.exe',
-    obsidian: 'obsidian.exe'
-  }
-  // Close a named app's window gracefully (WM_CLOSE — the app may still
-  // prompt to save), then verify the window is actually gone. Never
-  // TerminateProcess: an app that refuses to close is reported, not killed.
-  async function closeApp(name, signal) {
+  // Close a named app's window gracefully and verifiably:
+  //  1. resolve the app's identity (catalog hint + exe aliases),
+  //  2. enumerate all top-level windows and score matches (packaged apps
+  //     hosted by ApplicationFrameHost.exe are matched by exact title),
+  //  3. pick the intended window — a caller-supplied recently used handle,
+  //     otherwise a unique top score; ties are refused, never guessed,
+  //  4. re-verify the handle's identity immediately before posting,
+  //  5. post WM_CLOSE to that handle only (never Alt+F4, never the
+  //     foreground window, never TerminateProcess),
+  //  6. verify that exact handle is destroyed; if it survives, it is most
+  //     likely waiting for a save/confirm prompt — reported as such.
+  async function closeApp(name, signal, preferredHandle = 0) {
     signal?.throwIfAborted()
-    const q = String(name || '').trim().toLowerCase().replace(/\.exe$/, '')
-    const candidates = [...new Set([exeAliases[q], q ? q + '.exe' : '',
-      aliases[q] ? exeAliases[aliases[q]] : ''].filter(Boolean))]
-    let w = null
-    for (const c of candidates) { w = findWindow(c); if (w) break }
-    if (!w) throw Error('I could not find a ' + name + ' window to close.')
-    if (!postMsg(w.handle, 0x0010, 0, 0)) throw Error('Windows declined the close request for ' + name + '.')
-    await wait(700, null, { signal })
-    if (findWindow(w.exe)) throw Error('The ' + name + ' window stayed open — it may be waiting for you to save or confirm.')
-    return 'Closed ' + name + '.'
+    const q = normalize(name).replace(/\.exe$/, '')
+    let hintExes = []
+    try {
+      if (!catalog.length) await scan()
+      signal?.throwIfAborted()
+      const item = catalog.length ? matchApp(catalog, name) : null
+      if (item?.path) hintExes.push(path.basename(item.path))
+    } catch {}
+    const matches = resolveCloseTargets(enumerateWindows(), name, hintExes)
+    if (!matches.length) throw Error(
+      'I could not find a ' + name + ' window to close. Nothing was closed.')
+    let chosen = preferredHandle ? matches.find(m => m.handle === preferredHandle) : null
+    if (!chosen) {
+      const top = matches[0].score
+      const tied = matches.filter(m => m.score === top)
+      if (tied.length !== 1) throw Error(
+        'Several ' + name + ' windows are open (' + tied.slice(0, 3).map(m => '"' + (m.title || 'untitled') + '"')
+          .join(', ') + '). Tell me which one to close. Nothing was closed.')
+      chosen = tied[0]
+    }
+    signal?.throwIfAborted()
+    const again = enumerateWindows().find(w => w.handle === chosen.handle)
+    if (!again || again.pid !== chosen.pid ||
+      !resolveCloseTargets([again], name, hintExes).length) throw Error(
+      'The ' + name + ' window changed before I could close it. Nothing was closed — please try again.')
+    if (!postMsg(chosen.handle, 0x0010, 0, 0)) throw Error(
+      'Windows declined the close request for ' + name + '. Nothing was closed.')
+    for (let i = 0; i < 20; i++) {
+      await wait(100, null, { signal })
+      if (!isWindow(chosen.handle)) return 'Closed ' + name + '.'
+    }
+    throw Error('The ' + name + ' window stayed open — it may be waiting for you to save or confirm.')
   }
   return {
     closeApp,
@@ -789,6 +911,10 @@ function desktop(electron) {
 }
 module.exports = {
   desktop,
+  resolveCloseTargets,
+  windowMatchScore,
+  closeExeNames,
+  CLOSE_EXE_ALIASES,
   matchApp,
   knownApp,
   rankCandidates,

@@ -62,7 +62,7 @@ module.exports = {
 
 async function speech(s, input, get = fetch) {
   const p = s.profiles.find(x => x.id === s.realtimeProfile)
-  if (!p || s.modelMode !== 'speech' || (s.localOnly && !local(p.url)) || !s.talk || s.quiet > Date.now())
+  if (!p || s.modelMode !== 'speech' || (s.localOnly && !local(p.url)) || !s.talk || s.speechMuted || s.quiet > Date.now())
   throw Error('Speech disabled.')
   // Speech synthesis has its own breaker (capability 'speech-synthesis'),
   // keyed by the speech model actually requested, using credential 0 (the

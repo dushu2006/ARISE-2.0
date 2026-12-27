@@ -15,11 +15,13 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
   url.searchParams.set('model', s.realtimeModel)
   const key = profile.keys[0]
   const controller = v.liveController = new AbortController()
+  const sessionId = 'realtime-' + (++v.liveSeq || 1) + '-' + id
   const session = {
     signal: controller.signal,
     provider: profile.provider,
     realtime: true,
-    approved: false
+    approved: false,
+    sessionId
   }
   const current = () => v.epoch === id && !session.signal.aborted
   const fail = () => {
@@ -86,7 +88,10 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
     }
   }))
   const seen = new Set()
-  const pendingCalls = new Map()
+  const cancelledIds = new Set()
+  const callControllers = new Map()
+  const turnCache = new Map() // one execution per normalized request per response
+  let currentResponseId = ''
   let busy = false,
     pending = 0,
     needsResponse = false,
@@ -135,12 +140,16 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
         break
       case 'response.created':
         busy = true;
+        currentResponseId = e.response?.id || currentResponseId;
         reply = '';
         break
       case 'response.audio.delta':
       case 'response.output_audio.delta':
-        if (s.talk && v.store.settings().quiet < Date.now() && typeof e.delta === 'string') v.send('pcm', e
-          .delta)
+        {
+          const cur = v.store.settings()
+          if (cur.talk && !cur.speechMuted && cur.quiet < Date.now() && typeof e.delta === 'string') v.send('pcm', e
+            .delta)
+        }
         break
       case 'response.audio_transcript.delta':
       case 'response.output_audio_transcript.delta':
@@ -151,25 +160,38 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
         });
         break
       case 'response.function_call_arguments.done': {
-        if (!e.call_id || seen.has(e.call_id)) return
+        if (!e.call_id || seen.has(e.call_id) || cancelledIds.has(e.call_id)) return
         seen.add(e.call_id)
         let request
         try {
           request = JSON.parse(e.arguments).request
         } catch {}
-        pending++
         const valid = e.name === 'operate' && typeof request === 'string' && request.trim()
-        const key = valid ? request.trim().toLowerCase() : null
-        let operation = key && pendingCalls.get(key)
+        const turnKey = (e.response_id || currentResponseId || '') + ':' + (valid ? request.trim().toLowerCase() : '')
+        const controller = new AbortController()
+        callControllers.set(e.call_id, controller)
+        let operation = turnCache.get(turnKey)
         if (!operation) {
-          operation = valid ? v.run(request, 'live', session) : Promise.resolve('Invalid Windows request.')
-          if (key) {
-            pendingCalls.set(key, operation)
-            const clear = () => pendingCalls.delete(key)
-            Promise.resolve(operation).then(clear, clear)
+          try {
+            operation = Promise.resolve(valid ? v.run(request, 'live', session, {
+              toolCallId: e.call_id,
+              sessionId,
+              turnId: sessionId + ':' + (e.response_id || currentResponseId),
+              signal: controller.signal
+            }) : 'Invalid Windows request.')
+          } catch (err) {
+            operation = Promise.resolve('operate failed: ' + String(err?.message || err).slice(0, 300))
           }
+          operation = operation.catch(err => 'operate failed: ' + String(err?.message || err).slice(0, 300))
+          turnCache.set(turnKey, operation)
         }
-        Promise.resolve(operation).then(result => {
+        pending++
+        operation.then(result => {
+          callControllers.delete(e.call_id)
+          pending--
+          // A cancelled/superseded call never produces output or restarts
+          // a response; the session itself always stays up.
+          if (cancelledIds.has(e.call_id)) return
           if (!current()) return
           send({
             type: 'conversation.item.create',
@@ -181,14 +203,29 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
               })
             }
           })
-          pending--;
           needsResponse = true;
           respond()
-        }).catch(fail)
+        })
         break
       }
+      case 'response.cancelled':
+        for (const callId of [...callControllers.keys()]) {
+          cancelledIds.add(callId)
+          callControllers.get(callId)?.abort()
+          callControllers.delete(callId)
+        }
+        turnCache.clear()
+        break
+      case 'conversation.item.deleted':
+        if (e.item_id && callControllers.has(e.item_id)) {
+          cancelledIds.add(e.item_id)
+          callControllers.get(e.item_id)?.abort()
+          callControllers.delete(e.item_id)
+        }
+        break
       case 'response.done':
-        busy = false
+        busy = false;
+        turnCache.clear()
         if (e.response?.status === 'failed') return fail()
         if (reply.trim() && e.response?.status !== 'cancelled') {
           v.store.chat('assistant', reply);

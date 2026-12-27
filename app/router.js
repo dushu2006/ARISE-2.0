@@ -125,9 +125,25 @@ function route(raw, scope = 'general', custom = {}) {
     })[n] + ' ' + unit)
 
   if (!s) return direct('hello')
-  if (/^(?:stop|cancel|stop everything|cancel everything)$/.test(s)) return direct('stop')
+  // Voice control is deliberately finer-grained than a single "stop":
+  // speech mute (speaker only), microphone mute, stop-speaking, cancel the
+  // current task and cancel-everything are different actions in runtime.
+  if (/^(?:stop everything|cancel everything|(?:stop|cancel) all(?: tasks)?|abort everything)$/.test(s))
+    return direct('cancel-all')
+  if (/^(?:cancel|stop|abort) (?:(?:the|this) (?:current )?|current )?(?:task|it|that)$/.test(s))
+    return direct('cancel-task', /\b(?:it|that)$/.test(s) ? 'it' : 'current')
+  if (/^(?:stop|halt|cancel)$/.test(s)) return direct('stop')
+  if (/^(?:mute|unmute) (?:the )?(?:mic|microphone)(?: muted)?$/.test(s))
+    return direct(s.startsWith('mute') ? 'mic-mute' : 'mic-unmute')
+  if (/^(?:stop speaking|stop talking)$/.test(s)) return direct('stop-speaking')
+  if (/^(?:unmute|unmute voice|resume speaking|you can speak(?: again)?|speak again)$/.test(s))
+    return direct('speech-unmute')
+  if (/^(?:keep it running|leave it running|don't cancel(?: it)?|do not cancel(?: it)?)$/.test(s))
+    return direct('control', 'keep-running')
+  if (/^(?:mute|mute voice|be quiet|keep quiet|be silent|stay quiet|just stay quiet|silence|quiet)$/.test(s))
+    return direct('speech-mute')
   if (
-    /^(stop speaking|be quiet|mute voice|unmute voice|resume speaking|show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
+    /^(show (?:the |last )?(?:answer|response)|hide answer|open arise settings|clear history)$/
     .test(s)) return direct('control', s)
   if (/^(?:end|stop|close|turn off|disconnect|exit|quit) (?:the )?(?:voice|listening|live(?: voice| session)?|mic(?:rophone)?)$/.test(s))
     return direct('control', 'end voice')
@@ -214,6 +230,8 @@ function route(raw, scope = 'general', custom = {}) {
   if ((m = /^(?:research|look up|check the web for|search the web for|find online) (.+)$/i.exec(original)))
   return direct('research', m[1])
   // Local clipboard commands must never match the prefix of a vision request.
+  if (/^(?:save (?:this|the) screenshot|capture (?:my |the )?screen and save)$/.test(s))
+    return direct('screenshot', { save: true })
   if (/^(?:take (?:a )?(?:ss|screenshot)|screenshot|capture (?:my |the )?screen)$/.test(s))
     return direct('screenshot')
   if (/^(?:(?:tell me )?what (?:can|do) you see on (?:my |the |this )?screen|(?:describe|show me) (?:what's|what is) on (?:my |the |this )?screen|describe (?:my |the |this )?screen)(?: right now| now)?$/.test(s))

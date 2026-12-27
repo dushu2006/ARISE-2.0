@@ -60,6 +60,9 @@ const {
   createWatcher
 } = require('./watchers')
 const {
+  ExecutionLedger
+} = require('./requests')
+const {
   forAction: capabilityFor,
   isRetrySafe,
   isBackgroundCapable,
@@ -80,6 +83,11 @@ const dangerous =
   /\b(delete|buy|pay|purchase|transfer|submit|send|publish|remove|confirm|install|allow|order|run|share|reset|sign|accept)\b/i
 
 function needsApproval(step, source) {
+  // A requested screenshot is captured locally (clipboard or an explicitly
+  // requested save file) and never uploaded, so it needs no consent prompt —
+  // in particular not a modal one inside a Live voice session. Cloud vision
+  // (the 'vision' action) keeps its consent flow.
+  if (step.action === 'screenshot') return false
   if (['message', 'click', 'type'].includes(step.action)) return true
   if (step.action === 'keys' && /(?:^|\+| )(?:enter|delete|backspace|f4|v|x|l|r|w)(?: |$)/.test(step.value))
     return true
@@ -145,6 +153,11 @@ class Runtime {
     this.last = null
     this.liveActionSessions = new WeakMap()
     this.actionSession = this.newActionSession()
+    // Execution ownership: identical logical requests (same tool call,
+    // utterance, submitted command, or same-turn Live repeat) execute once.
+    this.ledger = this.ledger || new ExecutionLedger()
+    this.hooks = this.hooks || {}
+    this._pendingClarify = null
     this.perf = new Perf()
     this.locks = new ResourceLocks()
     // Foreground deferral while the user is physically typing (see
@@ -306,7 +319,118 @@ class Runtime {
     });
     this.emit('update')
   }
-  async run(raw, source = 'direct', savedTarget = null, liveSession = null) {
+  // Entry point with execution ownership. A duplicate logical request
+  // (retransmitted provider event, second tool call in the same turn,
+  // reconnect replay, double submit of one command) returns the recorded
+  // outcome of the single execution instead of running again. Intentional
+  // repeats carry fresh ids and execute normally.
+  async run(raw, source = 'direct', savedTarget = null, liveSession = null, options = {}) {
+    const key = this.ledger?.keyFor({ ...options, text: raw })
+    if (!key) return this._runOnce(raw, source, savedTarget, liveSession, options)
+    const { duplicate, entry } = this.ledger.claim(key, {
+      source,
+      sessionId: options.sessionId || null,
+      utteranceId: options.utteranceId || null,
+      toolCallId: options.toolCallId || null,
+      turnId: options.turnId || null
+    })
+    if (duplicate) {
+      this.emit('trace', { ...entry.meta, key, taskId: null, attempt: entry.attempts, duplicate: true, outcome: entry.state })
+      return entry.promise
+    }
+    try {
+      const result = await this._runOnce(raw, source, savedTarget, liveSession, options)
+      const cancelled = !!options.signal?.aborted || /^Stopped\./.test(String(result))
+      this.ledger.settle(key, result, { cancelled })
+      return result
+    } catch (e) {
+      const message = String(e?.message || e).slice(0, 500)
+      this.ledger.settle(key, message)
+      return message
+    }
+  }
+  // Fine-grained voice control (mute vs stop-speaking vs cancel-task vs
+  // cancel-all). Returns the response text when the routed action is a
+  // voice-control action, or null when normal job execution should proceed.
+  // Speech state changes never abort background work by themselves.
+  handleVoiceControl(first, goal, source) {
+    const hooks = this.hooks || {}
+    const stopSpeech = () => { try { hooks.stopSpeech?.() } catch {} }
+    const setSettings = patch => {
+      try {
+        const cur = this.store.settings()
+        this.store.set('settings', { ...cur, ...patch })
+        this.emit('config', typeof this.store.public === 'function' ? this.store.public() : { ...cur, ...patch })
+      } catch {}
+      this.emit('update')
+    }
+    if (this._pendingClarify && Date.now() - this._pendingClarify.at > 120000) this._pendingClarify = null
+    if (first.action === 'control' && first.value === 'keep-running') {
+      this._pendingClarify = null
+      return 'Kept running.'
+    }
+    switch (first.action) {
+      case 'stop': {
+        const running = [...this.jobs.values()]
+        if (running.length) {
+          // Ambiguous bare "stop" while work runs: silence speech now,
+          // preserve the work, and ask (visually; the text also reaches a
+          // Live model as its tool result) instead of guessing.
+          stopSpeech()
+          this.emit('stopSpeech')
+          this._pendingClarify = { jobId: running[running.length - 1].id, at: Date.now() }
+          const text = 'A task is still running. Should I cancel it or just stay quiet?'
+          this.emit('clarify', text)
+          return text
+        }
+        stopSpeech()
+        this.emit('stopSpeech')
+        this.emit('stop')
+        return 'Stopped.'
+      }
+      case 'speech-mute':
+        this._pendingClarify = null
+        setSettings({ speechMuted: true })
+        stopSpeech()
+        this.emit('stopSpeech')
+        this.emit('control', 'speech-mute')
+        return 'Speech muted.'
+      case 'speech-unmute':
+        setSettings({ speechMuted: false, quiet: 0 })
+        this.emit('control', 'speech-unmute')
+        return 'Speech on.'
+      case 'stop-speaking':
+        stopSpeech()
+        this.emit('stopSpeech')
+        this.emit('control', 'stop-speaking')
+        return 'Speech stopped.'
+      case 'mic-mute':
+      case 'mic-unmute': {
+        const muted = first.action === 'mic-mute'
+        try { hooks.setMicMuted?.(muted) } catch {}
+        this.emit('control', first.action)
+        return muted ? 'Microphone muted. Wake word and speaker are unchanged.' : 'Microphone unmuted.'
+      }
+      case 'cancel-task': {
+        let job = null
+        if (first.value === 'it' && this._pendingClarify?.jobId) job = this.jobs.get(this._pendingClarify.jobId)
+        if (!job) { const all = [...this.jobs.values()]; job = all[all.length - 1] }
+        this._pendingClarify = null
+        if (!job) return 'No task is running.'
+        this.abort(job.id)
+        return 'Task cancelled.'
+      }
+      case 'cancel-all':
+        this._pendingClarify = null
+        this.abort()
+        stopSpeech()
+        this.emit('stopSpeech')
+        this.emit('stop')
+        return 'All tasks cancelled. Speech stopped.'
+    }
+    return null
+  }
+  async _runOnce(raw, source = 'direct', savedTarget = null, liveSession = null, options = {}) {
     let goal = String(raw).trim()
     if (!goal || goal.length > 16000) return 'Enter a shorter request.'
     const s = this.store.settings()
@@ -314,11 +438,8 @@ class Runtime {
     const t = savedTarget || this.win.target()
     const first = route(goal, t?.scope, s.bindings)
     this.perf?.mark('route', performance.now() - routeStart)
-    if (first.action === 'stop') {
-      this.abort();
-      this.emit('stop');
-      return 'Stopped.'
-    }
+    const voiceControl = this.handleVoiceControl(first, goal, source)
+    if (voiceControl !== null) return voiceControl
     if (this.jobs.size >= 8) {
       this.say('Eight active tasks. Cancel a task first.');
       return 'Busy'
@@ -327,7 +448,10 @@ class Runtime {
     // Only a direct screen tool call may inherit the current Live session's permission.
     const session = source === 'live' && first.action === 'vision' && liveSession?.signal ? liveSession : null
     const rawLiveSession = source === 'live' && liveSession?.signal ? liveSession : null
-    const signal = source==='live'&&liveSession?.signal ? AbortSignal.any([controller.signal, liveSession.signal]) : controller.signal
+    const signalParts = [controller.signal]
+    if (source === 'live' && liveSession?.signal) signalParts.push(liveSession.signal)
+    if (options.signal) signalParts.push(options.signal)
+    const signal = signalParts.length > 1 ? AbortSignal.any(signalParts) : controller.signal
     const j = {
       goal,
       liveSession: session,
@@ -343,10 +467,22 @@ class Runtime {
       memory: s.history ? this.store.get('memory', []) : [],
       commands: [],
       steps: [],
-      unsafe: false
+      unsafe: false,
+      trace: {
+        sessionId: options.sessionId || null,
+        utteranceId: options.utteranceId || null,
+        toolCallId: options.toolCallId || null,
+        turnId: options.turnId || null,
+        source,
+        attempt: 1
+      }
     }
     this.jobs.set(j.id, j)
-    this.perf?.beginTrace(j.id, { source, cold: (this.perf?.traces().length || 0) < 3 })
+    this.perf?.beginTrace(j.id, { source, cold: (this.perf?.traces().length || 0) < 3, ...j.trace })
+    this.emit('trace', {
+      ...j.trace, taskId: j.id, outcome: 'started',
+      target: t ? { handle: t.handle || 0, pid: t.pid || 0, exe: t.exe || '', title: t.title || '' } : null
+    })
     this.perf?.stage(j.id, 'routed')
     this.store.chat('user', goal);
     this.state(j, 'running')
@@ -426,6 +562,7 @@ class Runtime {
       this.perf?.mark('task-total', performance.now() - start)
       this.perf?.stage(j.id, 'verified')
       this.perf?.stage(j.id, 'complete')
+      this.emit('trace', { ...j.trace, taskId: j.id, outcome: 'completed' })
       if (first.action !== 'control') this.say(result, source === 'live', j.id, {
         completionOnly: completionOnlyActions.has(first.action)
       })
@@ -436,6 +573,7 @@ class Runtime {
         'Operation failed.').slice(0, 500)
       this.state(j, j.sent ? 'unconfirmed' : signal.aborted ? 'cancelled' : j.steps.length ? 'partial' :
         'failed', message)
+      this.emit('trace', { ...j.trace, taskId: j.id, outcome: signal.aborted ? 'cancelled' : 'failed' })
       if (!signal.aborted) this.say(message, source === 'live', j.id)
       this.perf?.stage(j.id, 'failed')
       return message
@@ -586,6 +724,12 @@ class Runtime {
           command = commands[i]
         const step = parse(command)
         if (denied.has(step.action)) throw Error('Window or command changed. Remaining actions stopped.')
+        // Closing is single-attempt and targeted: an automatic alternative
+        // strategy (e.g. an Alt+F4-style shortcut) could hit whatever window
+        // happens to be foreground after a failure. Refuse it outright.
+        if (strategy && strategy !== 'primary' &&
+          ((step.action === 'window' && step.value?.op === 'close') || step.action === 'close-app'))
+          throw Error('Refusing an automatic fallback for closing. Nothing else was closed.')
         this.state(j, 'running', 'Step ' + (i + 1) + ' of ' + commands.length + ' · ' + command.slice(0, 110),
           (i + 1) / commands.length)
         if (strategy === 'external-open') {
@@ -1004,7 +1148,12 @@ class Runtime {
       case 'close-app': {
         if (typeof this.win.closeApp !== 'function') throw Error(
           'Closing an app by name is unavailable on this system.')
-        return this.win.closeApp(v, signal)
+        const wanted = String(v || '').trim().toLowerCase().replace(/\.exe$/, '')
+        const hint = [t, ...(this.recentTargets || [])].find(x => x?.handle &&
+          (String(x.exe || '').toLowerCase().replace(/\.exe$/, '') === wanted ||
+            String(x.title || '').trim().toLowerCase() === wanted ||
+            String(x.exe || '').toLowerCase().replace(/\.exe$/, '').includes(wanted)))
+        return this.win.closeApp(v, signal, hint?.handle || 0)
       }
       case 'system':
         return (await ps('system', v, signal)).result
@@ -1121,6 +1270,13 @@ class Runtime {
           image
         } = frame
         if (a === 'screenshot') {
+          if (v?.save) {
+            const dir = path.join(this.root, 'screenshots')
+            await fsp.mkdir(dir, { recursive: true })
+            const file = path.join(dir, 'arise-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png')
+            await fsp.writeFile(file, image.toPNG())
+            return 'Screenshot saved to ' + file + '.'
+          }
           this.win.clipboard.writeImage(image);
           return 'Screenshot copied to the clipboard.'
         }

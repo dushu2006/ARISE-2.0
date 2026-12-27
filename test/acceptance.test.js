@@ -100,8 +100,16 @@ const SCENARIOS = [
   ['remind me in 5 minutes to stretch', 'timer', { ms: 300000, note: 'stretch' }],
   ['stay silent for 10 minutes', 'quiet', 600000],
   ['stop', 'stop'],
-  ['cancel everything', 'stop'],
+  ['cancel everything', 'cancel-all'],
   ['end voice', 'control', 'end voice'],
+  ['mute', 'speech-mute'],
+  ['keep quiet', 'speech-mute'],
+  ['stop talking', 'stop-speaking'],
+  ['unmute', 'speech-unmute'],
+  ['you can speak', 'speech-unmute'],
+  ['mute the microphone', 'mic-mute'],
+  ['cancel the task', 'cancel-task', 'current'],
+  ['save this screenshot', 'screenshot', { save: true }],
   // Messages (3)
   ['message bob saying hello', 'message', { contact: 'bob', text: 'hello' }],
   ['whatsapp bob: hello there', 'message', { contact: 'bob', text: 'hello there' }],
@@ -232,5 +240,5 @@ test('Offline mode blocks video playback instead of navigating', async () => {
 test('Stop word aborts and confirms without running a task', async () => {
   const { rt } = runtimeWith()
   assert.equal(await rt.run('stop'), 'Stopped.')
-  assert.equal(await rt.run('cancel everything'), 'Stopped.')
+  assert.equal(await rt.run('cancel everything'), 'All tasks cancelled. Speech stopped.')
 })

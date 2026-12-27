@@ -181,6 +181,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     voiceId = 0,
     providerContext, pcm = new Set(),
     outAnalyser = null, micAnalyser = null,
+    speechSuppressed = false,
     providerAnalyser = null,
     fxRaf = 0, lastFxPush = 0
   const playback = PlaybackController()
@@ -303,7 +304,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
   }
 
   function say(text, s) {
-    if (!s.talk || s.quiet > Date.now()) return
+    if (speechSuppressed || !s.talk || s.speechMuted || s.quiet > Date.now()) return
     const clean = text.replace(/https?:\/\/\S+/gi, 'link').replace(/[*#_`]/g, '').slice(0, 3500)
     const chunks = clean.match(/[^.!?\n]{1,200}[.!?]?/g) || []
     const start = !queue.length && !talking
@@ -336,7 +337,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
   }
 
   function output(b64, s) {
-    if (!ctx || s.quiet > Date.now() || !s.talk) return
+    if (!ctx || speechSuppressed || s.speechMuted || s.quiet > Date.now() || !s.talk) return
     const raw = atob(b64),
       bytes = Uint8Array.from(raw, c => c.charCodeAt(0)),
       ints = new Int16Array(bytes.buffer)
@@ -395,6 +396,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     sampleRate=16000, microphone,
     id, sensitivity = 1
   }) {
+    speechSuppressed = false // a new user turn may be spoken to again
     stop();
     const token = epoch
     try {
@@ -475,6 +477,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
           // (not speaker echo at the adaptive floor). Outside playback
           // all audio streams to the provider normally.
           const pass = !talking || bargeDecision(rms, captureState.barge).pass
+          if (pass) speechSuppressed = false // the user spoke again: speech may resume
           call('audio', {
             id,
             bytes: (muted && !pass) ? new Uint8Array(samples.length * 2) : new Uint8Array(samples.buffer)
@@ -537,6 +540,14 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     state(false)
     return stopped
   }
+  // Hard speech stop: clear everything audible AND suppress anything new
+  // (late PCM/TTS) until the next capture turn. setSpeechSuppressed(false)
+  // re-enables immediately (explicit Test speech is the only user of that).
+  function setSpeechSuppressed(on) {
+    speechSuppressed = !!on
+    if (on) clear()
+    return speechSuppressed
+  }
   return {
     say,
     clear,
@@ -544,6 +555,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     stop,
     capture,
     interruptPlayback,
+    setSpeechSuppressed,
     playbackSnapshot: () => playback.snapshot()
   }
 }

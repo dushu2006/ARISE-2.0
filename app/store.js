@@ -24,6 +24,7 @@ const defaults = {
   voiceFallback: 'visual',
   verbosity: 'balanced',
   talk: true,
+  speechMuted: false,
   voice: '',
   rate: 1,
   wake: false,

@@ -69,7 +69,9 @@ async function main() {
       'Application catalog discovery', 'Electron binary runs', 'Electron smoke startup',
       'Window detection / restore / resize',
       'UI Automation access', 'Screen capture', 'Clipboard write+restore',
-      'Background execution + cancellation', 'Sleep/resume recovery', 'App shutdown cleanliness'
+      'Background execution + cancellation', 'Sleep/resume recovery', 'App shutdown cleanliness',
+      'Window enumeration identity fields', 'Calculator close-target identity (read-only)',
+      'Chrome close-target identity (read-only)'
     ]) record('windows', name, 'BLOCKED', BLOCKED_OFFWIN)
   } else {
     // PowerShell availability + script parse (real parser, every shipped .ps1)
@@ -108,6 +110,45 @@ async function main() {
         list.length + ' entr(ies) discovered')
     } catch (e) {
       record('windows', 'Application catalog discovery', 'FAIL', String(e.message || e).slice(0, 200))
+    }
+
+    // Close-target identity: enumerate real top-level windows (read-only —
+    // nothing is closed) and run the production matcher over them. This is
+    // the check that must catch packaged-app (ApplicationFrameHost)
+    // misidentification: Calculator must resolve to its own window and
+    // never to Chrome. Apps that are not open report SKIPPED, not PASS.
+    try {
+      const { resolveCloseTargets } = require('../app/windows')
+      const enumScript = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " +
+        "Get-Process | Where-Object { $_.MainWindowHandle -ne 0 -and $_.MainWindowTitle } | " +
+        "ForEach-Object { [pscustomobject]@{ handle=[int64]$_.MainWindowHandle; title=$_.MainWindowTitle; " +
+        "exe=$_.ProcessName + '.exe'; exePath=$_.Path } } | ConvertTo-Json -Compress"
+      const en = powershell(enumScript, 30000)
+      let rows = []
+      try { rows = JSON.parse(String(en.stdout || '').trim()) } catch {}
+      if (!Array.isArray(rows)) rows = rows?.title ? [rows] : []
+      const fieldsOk = en.status === 0 && rows.length > 0 &&
+        rows.every(r => r.handle && r.title && r.exe)
+      record('windows', 'Window enumeration identity fields',
+        en.status === 0 && rows.length ? (fieldsOk ? 'PASS' : 'FAIL') : 'FAIL',
+        en.status === 0 ? rows.length + ' window(s) enumerated with handle/title/exe' :
+          String(en.stderr || '').trim().slice(0, 200))
+      for (const app of ['calculator', 'chrome']) {
+        const hits = resolveCloseTargets(rows, app)
+        const other = app === 'calculator' ? 'chrome' : 'calculator'
+        const wrong = resolveCloseTargets(rows, other).some(h => hits.some(x => x.handle === h.handle))
+        // A handle owned by both queries would mean the matcher closed over
+        // the wrong app; exact-exe vs title-gated scores make that a FAIL.
+        const label = app[0].toUpperCase() + app.slice(1) + ' close-target identity (read-only)'
+        if (!fieldsOk) record('windows', label, 'SKIPPED', 'enumeration unavailable')
+        else if (!hits.length) record('windows', label, 'SKIPPED', app + ' is not open; open it and re-run to verify identity')
+        else if (wrong) record('windows', label, 'FAIL', 'identity overlap between ' + app + ' and ' + other)
+        else record('windows', label, 'PASS', 'matched "' + hits[0].title + '" via ' + hits[0].exe + ' (score ' + hits[0].score + '), nothing closed')
+      }
+    } catch (e) {
+      record('windows', 'Window enumeration identity fields', 'FAIL', String(e.message || e).slice(0, 200))
+      record('windows', 'Calculator close-target identity (read-only)', 'SKIPPED', 'enumeration unavailable')
+      record('windows', 'Chrome close-target identity (read-only)', 'SKIPPED', 'enumeration unavailable')
     }
 
     // Electron binary + smoke startup (real app boot, no interaction)
