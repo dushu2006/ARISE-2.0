@@ -270,6 +270,7 @@ class Runtime {
     }
   }
   say(text, live = false, id, extra = {}) {
+    if (id) this.perf?.stage(id, 'spoken')
     this.store.chat('assistant', text);
     this.emit('answer', {
       text,
@@ -319,6 +320,8 @@ class Runtime {
       unsafe: false
     }
     this.jobs.set(j.id, j)
+    this.perf?.beginTrace(j.id, { source })
+    this.perf?.stage(j.id, 'routed')
     this.store.chat('user', goal);
     this.state(j, 'running')
     // Phase 3: activation is visual by default. `ack` is true only when the
@@ -395,6 +398,8 @@ class Runtime {
         id: j.id
       })
       this.perf?.mark('task-total', performance.now() - start)
+      this.perf?.stage(j.id, 'verified')
+      this.perf?.stage(j.id, 'complete')
       if (first.action !== 'control') this.say(result, source === 'live', j.id, {
         completionOnly: completionOnlyActions.has(first.action)
       })
@@ -406,8 +411,10 @@ class Runtime {
       this.state(j, j.sent ? 'unconfirmed' : signal.aborted ? 'cancelled' : j.steps.length ? 'partial' :
         'failed', message)
       if (!signal.aborted) this.say(message, source === 'live', j.id)
+      this.perf?.stage(j.id, 'failed')
       return message
     } finally {
+      this.perf?.endTrace(j.id)
       clearTimeout(j.progressTimer)
       j.release?.()
       this.jobs.delete(j.id);
@@ -590,7 +597,9 @@ class Runtime {
           if (depResult === undefined || depResult === null) throw Error('Missing input for document generation.')
           step.value.text = step.value.text.replaceAll('{{result}}', () => depResult)
         }
+        const stepStart = performance.now()
         const result = await this.perform(j, step, mode)
+        this.perf?.mark('step:' + step.action, performance.now() - stepStart)
         results.push(result);
         j.commands.push(command)
         if (j.unsafe && i < commands.length - 1) throw Error(
@@ -653,6 +662,7 @@ class Runtime {
     })
   }
   async perform(j, step, mode) {
+    this.perf?.stage(j.id, 'planned') // first dispatch: plan became action
     await this.gate(j)
     const {
       action: a,

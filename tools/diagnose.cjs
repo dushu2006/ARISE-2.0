@@ -1,0 +1,78 @@
+'use strict'
+// One-command environment diagnostic: `npm run diagnose`.
+// Reports what can be verified headlessly and says plainly what needs the
+// Windows desktop. Never prints secrets: provider profiles live in the
+// encrypted in-app store and are intentionally not read here.
+let failures = 0
+function report(status, label, detail = '') {
+  if (status === 'FAIL') failures++
+  console.log(`${status.padEnd(4)} ${label}${detail ? ' — ' + detail : ''}`)
+}
+
+console.log('ARISE diagnostic report')
+console.log('platform:', process.platform, process.arch, '| Node:', process.version,
+  '| OS:', require('node:os').type(), require('node:os').release())
+
+const major = Number(process.versions.node.split('.')[0])
+report(major >= 24 ? 'PASS' : 'WARN', 'Node >= 24 (engines)', 'running ' + process.version)
+
+for (const dep of ['koffi', 'ws', 'electron']) {
+  try {
+    require.resolve(dep)
+    report('PASS', `dependency ${dep}`, 'resolvable')
+  } catch {
+    report(dep === 'electron' ? 'WARN' : 'FAIL', `dependency ${dep}`, 'not installed — run npm ci')
+  }
+}
+
+try {
+  const { DatabaseSync } = require('node:sqlite')
+  new DatabaseSync(':memory:').close()
+  report('PASS', 'node:sqlite (settings store)', 'available')
+} catch (e) {
+  report('FAIL', 'node:sqlite (settings store)', e.message)
+}
+
+try {
+  const { defaults } = require('../app/store')
+  const ok = defaults.taskStartAck === false && defaults.voiceFallback === 'visual' &&
+    defaults.allowFallback === false && defaults.autoLearn === true
+  report(ok ? 'PASS' : 'FAIL', 'safe defaults',
+    'no spoken task-start ack, visual voice fallback, provider fallback off, autoLearn on')
+} catch (e) {
+  report('FAIL', 'safe defaults', e.message)
+}
+
+try {
+  const { route } = require('../app/router')
+  const checks = [
+    ['get chrome running', 'open'],
+    ['bring back the chrome window', 'open'],
+    ['open the browser I normally use', 'open'],
+    ['restore window', 'window']
+  ]
+  const bad = checks.filter(([s, a]) => route(s).action !== a)
+  report(bad.length ? 'FAIL' : 'PASS', 'outcome-phrasing routing',
+    bad.length ? 'failed: ' + bad.map(([s]) => s).join('; ') : checks.length + ' phrases')
+} catch (e) {
+  report('FAIL', 'outcome-phrasing routing', e.message)
+}
+
+try {
+  require('../app/circuit'); require('../app/engine'); require('../app/capabilities')
+  require('../app/workflows'); require('../app/watchers'); require('../app/locks')
+  require('../app/perception'); require('../app/ack'); require('../app/perf')
+  report('PASS', 'core modules load', 'circuit, engine, capabilities, workflows, watchers, locks, perception, ack, perf')
+} catch (e) {
+  report('FAIL', 'core modules load', e.message)
+}
+
+if (process.platform === 'win32') {
+  report('PASS', 'Windows desktop checks', 'run `npm run check:powershell` and `npm run test:windows` for native validation')
+} else {
+  report('WARN', 'Windows desktop checks', 'not runnable here (microphone, speaker, GPU, UIA, real launches need Windows)')
+}
+report('INFO', 'provider profiles & API keys', 'stored encrypted in-app; configure under AI & models (never printed)')
+
+console.log(failures ? `\n${failures} check(s) FAILED.` : '\nNo failures. Warnings above need the Windows desktop or `npm ci`.')
+process.exit(failures ? 1 : 0)
