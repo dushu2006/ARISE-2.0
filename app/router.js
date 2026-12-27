@@ -199,8 +199,8 @@ function route(raw, scope = 'general', custom = {}) {
     return direct('screenshot')
   if (/^(?:(?:tell me )?what (?:can|do) you see on (?:my |the |this )?screen|(?:describe|show me) (?:what's|what is) on (?:my |the |this )?screen|describe (?:my |the |this )?screen)(?: right now| now)?$/.test(s))
     return direct('vision', s)
-  if ((m = /^(?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen)(?:[,: ]+(.+))?$/.exec(s)))
-    return direct('vision', m[1] || 'Describe the visible window and any errors.')
+  if ((m = /^((?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen))(?:[,: ]+(.+))?$/.exec(s)))
+    return direct('vision', m[2] || (/^read\b/.test(m[1]) ? m[1] : 'Describe the visible window and any errors.'))
   if ((m = /^(double|right)[ -]click(?: (?:on |at )?(?:here|there|it|the target|current (?:position|spot|cursor)))?$/.exec(s)))
     return direct('click', {
       cursor: true,

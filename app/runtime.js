@@ -38,6 +38,14 @@ const {
   PlanExecutor
 } = require('./engine')
 const {
+  ResourceLocks
+} = require('./locks')
+const {
+  isReadOriented,
+  findTextBox,
+  imageToDip
+} = require('./perception')
+const {
   forAction: capabilityFor,
   isRetrySafe,
   isBackgroundCapable
@@ -122,6 +130,11 @@ class Runtime {
     this.liveActionSessions = new WeakMap()
     this.actionSession = this.newActionSession()
     this.perf = new Perf()
+    this.locks = new ResourceLocks()
+    // Foreground deferral while the user is physically typing (see
+    // deferWhileUserTypes). Overridable in tests.
+    this.deferPollMs = 120
+    this.deferBudgetMs = 15000
   }
   newActionSession() {
     return {
@@ -164,6 +177,39 @@ class Runtime {
       progress: typeof progress === 'number' ? progress : undefined
     })
     this.emit('update')
+  }
+  // Background-execution guard (§6): while the user is physically typing,
+  // a foreground step must not compete for the keyboard. Wait for an
+  // observable pause (bounded); independent observer work has already been
+  // allowed to proceed concurrently by the engine/lane split. Returns true
+  // when the user is STILL typing after the budget — the caller then
+  // defers/refuses that step instead of typing over the user.
+  async deferWhileUserTypes(j) {
+    if (typeof this.win?.userInput !== 'function') return false
+    let waited = 0,
+      announced = false
+    while (waited < this.deferBudgetMs && !j.signal?.aborted) {
+      let typing = false
+      try {
+        typing = !!this.win.userInput()
+      } catch {
+        return false
+      }
+      if (!typing) return false // a pause was observed: safe to proceed
+      if (!announced) {
+        announced = true
+        try {
+          this.state(j, 'running', 'You are typing — foreground step deferred until you pause')
+        } catch {}
+      }
+      await wait(this.deferPollMs, null, { signal: j.signal }).catch(() => {})
+      waited += this.deferPollMs
+    }
+    try {
+      return !!this.win.userInput()
+    } catch {
+      return false
+    }
   }
   async gate(j) {
     while (j.paused) await wait(140, null, {
@@ -563,6 +609,20 @@ class Runtime {
     const actionSession = a === 'message' ? null : this.actionApprovalSession(j.rawLiveSession)
     const trustedAction = a !== 'message' && mode !== 'timer' && (s.autoActions || actionSession?.approved)
     if (a === 'vision') {
+      // Local-first perception: read-oriented questions are answered from
+      // on-machine Windows OCR when it yields real text — no screenshot is
+      // uploaded and no cloud consent is needed for that path.
+      if (isReadOriented(v) && typeof this.win.ocrCapture === 'function') {
+        try {
+          const read = await this.win.ocrCapture(t, signal, s.display)
+          if (read.text?.trim().length >= 20) step.ocrText = read.text.trim()
+        } catch {}
+      }
+      if (step.ocrText) {
+        const result = 'On-screen text (read locally with Windows OCR):\n' + step.ocrText
+        j.steps.push(step)
+        return result
+      }
       const recipients = screenRecipients(s)
       const explicit = j.directStep === step && !j.dynamic
       const live = explicit && mode === 'live' ? j.liveSession : null
@@ -579,7 +639,13 @@ class Runtime {
           ?.title || 'none') : '')
       await this.consent(j, detail, actionSession)
     }
-    const result = await this.execute(j, a, v, step, mode)
+    // Passive per-application work serialises only against work on the same
+    // app; other apps run concurrently (background lane, §6).
+    const runExecute = () => this.execute(j, a, v, step, mode)
+    const result = (t && isBackgroundCapable(a)) ?
+      await (this.locks ||= new ResourceLocks()).withLock(
+        'app:' + (t.pid || t.exe || t.handle || 'unknown'), runExecute, { signal }) :
+      await runExecute()
     j.steps.push(step)
     return result
   }
@@ -590,17 +656,36 @@ class Runtime {
       target: t
     } = j
     if (interactive.has(a)) {
+      // Never type over the user: defer foreground input while they are
+      // physically typing; the input guard re-verifies focus before every
+      // chunk, so a resumed step still cannot land in the wrong window.
+      if (await this.deferWhileUserTypes(j)) throw Error(
+        'Deferred: you are typing in another window, so nothing was sent. ' +
+        'Pause or give the instruction again when ready.')
       if (this.desktopOwner) throw Error('Another task owns desktop input. Try again after it finishes.')
       this.desktopOwner = j.id
       try {
         if (a === 'keys' && !validForContext(v, t)) throw Error('Use the app’s own command for that shortcut.')
         const hasLabel = typeof v === 'string' || (v && typeof v === 'object' && typeof v.label === 'string')
         const targetLabel = typeof v === 'string' ? v : v?.label
-        if (['click', 'point'].includes(a) && hasLabel && t && s.vision && eligibleProfiles(s, true).length &&
+        if (['click', 'point'].includes(a) && hasLabel && t && s.vision &&
+          (eligibleProfiles(s, true).length || typeof this.win.ocrCapture === 'function') &&
           this.win.capture && this.win.bounds && this.win.toScreenPoint) {
           step = {
             ...step,
             fallbackLocate: async origErr => {
+              // Local OCR tier: read the target window on this machine
+              // first. No screenshot leaves the computer at this stage.
+              if (typeof this.win.ocrCapture === 'function') {
+                try {
+                  const read = await this.win.ocrCapture(t, signal, s.display)
+                  const hit = findTextBox(read.lines, targetLabel)
+                  if (hit) {
+                    const dip = imageToDip(hit, read.frame)
+                    if (dip) return this.win.toScreenPoint(dip)
+                  }
+                } catch {}
+              }
               const live = mode === 'live' ? j.rawLiveSession : null
               const trusted = (mode === 'direct' && !j.dynamic) ||
                 (live && ((!live.realtime && s.liveVision) || live.approved))

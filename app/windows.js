@@ -484,25 +484,90 @@ function desktop(electron) {
     return 'Launch requested for ' + dispatched.name + '. I could not confirm its window. Tried: ' +
       [...new Set(attempts)].join('; ') + '.'
   }
-  async function capture(t, signal, display = 'active') {
+  async function capture(t, signal, display = 'active', options = {}) {
     const monitor = display === 'active' && t ? getScreen(t.handle) : screen.getAllDisplays().find(d => String(d
       .id) === String(display)) || screen.getPrimaryDisplay()
     const size = monitor.size
+    // Adaptive resolution: full-display captures cap at 1440px wide for
+    // vision; small regions keep their native resolution (capped at 1920).
+    const regionDip = options.regionDip || null
+    const thumbWidth = regionDip ? Math.min(1920, Math.max(320, Math.round(regionDip.width))) :
+      Math.min(options.maxWidth || 1440, size.width)
     const sources = await desktopCapturer.getSources({
       types: ['screen'],
       thumbnailSize: {
-        width: Math.min(1440, size.width),
-        height: Math.round(Math.min(1440, size.width) * size.height / size.width)
+        width: thumbWidth,
+        height: Math.max(1, Math.round(thumbWidth * size.height / size.width))
       }
     })
     signal.throwIfAborted()
-    const chosen = sources.find(s => s.display_id === String(monitor.id)) || (sources.length === 1 ? sources[
-      0] : null)
-    if (!chosen || chosen.thumbnail.isEmpty()) throw Error('The chosen display could not be captured.')
+    const source = sources.find(s => s.display_id === String(monitor.id)) || (sources.length === 1 ? sources[0] : null)
+    if (!source || source.thumbnail.isEmpty()) throw Error('The chosen display could not be captured.')
+    let image = source.thumbnail
+    let boundsDip = { ...monitor.bounds }
+    if (regionDip) {
+      const thumbSize = image.getSize()
+      const fx = (regionDip.x - monitor.bounds.x) / monitor.bounds.width
+      const fy = (regionDip.y - monitor.bounds.y) / monitor.bounds.height
+      const fw = regionDip.width / monitor.bounds.width
+      const fh = regionDip.height / monitor.bounds.height
+      const rect = {
+        x: Math.max(0, Math.round(fx * thumbSize.width)),
+        y: Math.max(0, Math.round(fy * thumbSize.height)),
+        width: Math.min(thumbSize.width, Math.max(1, Math.round(fw * thumbSize.width))),
+        height: Math.min(thumbSize.height, Math.max(1, Math.round(fh * thumbSize.height)))
+      }
+      if (rect.width >= 8 && rect.height >= 8 && (rect.x > 0 || rect.y > 0 || rect.width < thumbSize.width || rect.height < thumbSize.height)) {
+        image = image.crop(rect)
+        boundsDip = { x: regionDip.x, y: regionDip.y, width: regionDip.width, height: regionDip.height }
+      }
+    }
+    // Cheap fingerprint for screen-change/freshness checks (16×16 luma).
+    let fingerprint = null
+    try {
+      const small = image.resize({ width: 16, height: 16 }).toBitmap()
+      let hash = 5381
+      for (let i = 3; i < small.length; i += 64) hash = ((hash * 33) ^ small[i]) >>> 0
+      fingerprint = hash.toString(16)
+    } catch {}
     return {
-      image: chosen.thumbnail,
-      bounds: monitor.bounds,
-      id: monitor.id
+      image,
+      bounds: boundsDip,
+      id: monitor.id,
+      scaleFactor: monitor.scaleFactor || 1,
+      capturedAt: Date.now(),
+      capturedFor: t?.handle ?? null,
+      fingerprint,
+      region: regionDip
+    }
+  }
+  // Local OCR via the built-in Windows.Media.Ocr engine (app/ocr.ps1). No
+  // installation, no upload: the screenshot never leaves this machine.
+  async function ocr(imagePath, signal) {
+    try {
+      const result = await ps('ocr', { image: imagePath }, signal, 30000)
+      return {
+        text: String(result?.text || ''),
+        lines: Array.isArray(result?.lines) ? result.lines : [],
+        width: result?.width || 0,
+        height: result?.height || 0,
+        engine: 'windows-media-ocr'
+      }
+    } catch (e) {
+      return { text: '', lines: [], width: 0, height: 0, engine: 'windows-media-ocr', error: String(e?.message || e) }
+    }
+  }
+  async function ocrCapture(t, signal, display = 'active') {
+    const regionDip = t ? bounds(t.handle) : null
+    const frame = await capture(t, signal, display, regionDip ? { regionDip } : {})
+    const os = require('node:os')
+    const tmp = path.join(os.tmpdir(), 'arise-ocr-' + process.pid + '-' + Date.now() + '.png')
+    try {
+      fs.writeFileSync(tmp, frame.image.toPNG())
+      const read = await ocr(tmp, signal)
+      return { ...read, frame }
+    } finally {
+      try { fs.unlinkSync(tmp) } catch {}
     }
   }
   async function dispatch(t, step, signal, spark) {
@@ -634,6 +699,8 @@ function desktop(electron) {
     launch,
     dispatch,
     capture,
+    ocr,
+    ocrCapture,
     check,
     apps: () => catalog,
     clipboard
