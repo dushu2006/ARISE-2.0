@@ -6,6 +6,8 @@ const {
   setTimeout: wait
 } = require('node:timers/promises')
 const os = require('node:os')
+const path = require('node:path')
+const fsp = require('node:fs/promises')
 const {
   route,
   sites,
@@ -45,6 +47,13 @@ const {
   findTextBox,
   imageToDip
 } = require('./perception')
+const {
+  matchWorkflow,
+  instantiate
+} = require('./workflows')
+const {
+  createWatcher
+} = require('./watchers')
 const {
   forAction: capabilityFor,
   isRetrySafe,
@@ -177,6 +186,26 @@ class Runtime {
       progress: typeof progress === 'number' ? progress : undefined
     })
     this.emit('update')
+  }
+  // Workflow preconditions: apps the template opens must be discoverable.
+  // Only a positively-established absence counts — if discovery is
+  // unavailable the workflow is allowed to try (verification still applies).
+  async workflowPreconditions(wf) {
+    const missing = []
+    if (!wf?.requires?.length || typeof this.win?.scan !== 'function') return missing
+    try {
+      const rows = await this.win.scan()
+      const hay = (Array.isArray(rows) ? rows : []).map(x => String(typeof x === 'string' ? x :
+        (x?.name || x?.exe || '')).toLowerCase()).filter(Boolean)
+      if (!hay.length) return []
+      for (const req of wf.requires) {
+        const r = String(req).toLowerCase()
+        if (!hay.some(h => h.includes(r))) missing.push(req)
+      }
+    } catch {
+      return []
+    }
+    return missing
   }
   // Background-execution guard (§6): while the user is physically typing,
   // a foreground step must not compete for the keyboard. Wait for an
@@ -353,7 +382,7 @@ class Runtime {
         this.last = null;
         this.store.set('last', null)
       }
-      if (s.learn && s.history && source === 'direct' && !j.repeated && !j.unsafe && j.dynamic && j.commands
+      if (s.learn && s.autoLearn !== false && s.history && source === 'direct' && !j.repeated && !j.unsafe && j.dynamic && j.commands
         .length && j.steps.every(x => !['message', 'type', 'timer', 'delay', 'watch', 'remember', 'read',
           'vision'
         ].includes(x.action))) {
@@ -402,7 +431,8 @@ class Runtime {
       j.source = 'repeat'
     }
     let skill = this.store.skill(step.action === 'skill' ? step.value : goal),
-      input
+      input,
+      boundValues = null
     if (step.action === 'skill' && !skill) {
       const pair = /^(.+?)\s+with\s+(.+)$/i.exec(step.value)
       if (pair) {
@@ -410,9 +440,45 @@ class Runtime {
         input = pair[2].trim()
       }
     }
+    // Intent matching: a natural phrasing can select an approved workflow
+    // whose parameters bind from the utterance (see app/workflows.js).
+    if (step.action === 'model' && !skill?.approved && typeof this.store.skills === 'function') {
+      const matched = matchWorkflow(this.store.skills(), goal)
+      if (matched) {
+        skill = matched.skill
+        boundValues = matched.values
+      }
+    }
     if (step.action === 'skill' || (step.action === 'model' && skill?.approved)) {
       if (!skill?.approved) throw Error('No approved workflow with that name.')
-      return this.sequence(j, skill.data, 'skill', input)
+      const wf = skill.workflow
+      if (wf?.invalid) throw Error('Workflow "' + skill.name + '" was marked invalid after repeated ' +
+        'failures (' + (wf.invalidReason || 'verification failures') + '). Edit or relearn it in Skills.')
+      const missing = await this.workflowPreconditions(wf)
+      if (missing.length) {
+        this.store.recordSkillOutcome?.(skill.name, false, 'Missing precondition app: ' + missing.join(', '))
+        if (step.action === 'skill') throw Error('Workflow "' + skill.name + '" needs ' + missing.join(', ') +
+          ', which is not installed or not discoverable. Nothing was run.')
+        skill = null // repair path: fall through to cloud planning below
+      } else {
+        let commands = wf.template
+        try {
+          if (boundValues) commands = instantiate(wf, boundValues)
+          else if (input && wf.params.some(p => p.name !== 'input'))
+            commands = instantiate(wf, { [wf.params.find(p => p.name !== 'input').name]: input })
+        } catch (e) {
+          this.store.recordSkillOutcome?.(skill.name, false, e.message)
+          throw e
+        }
+        try {
+          const result = await this.sequence(j, commands, 'skill', input)
+          this.store.recordSkillOutcome?.(skill.name, true)
+          return result
+        } catch (e) {
+          this.store.recordSkillOutcome?.(skill.name, false, e.message)
+          throw e
+        }
+      }
     }
     if (step.action === 'model') {
       const clauses = goal.split(/\s+(?:and then|then)\s+/i)
@@ -906,7 +972,115 @@ class Runtime {
         throw Error('No supported operation for this request.')
     }
   }
+  watcherProbes() {
+    return {
+      listDir: async dir => {
+        const names = await fsp.readdir(dir)
+        const out = []
+        for (const name of names) {
+          try {
+            const st = await fsp.stat(path.join(dir, name))
+            if (st.isFile()) out.push({ name, size: st.size, mtimeMs: st.mtimeMs })
+          } catch {}
+        }
+        return out
+      },
+      stat: async p => {
+        try {
+          const st = await fsp.stat(p)
+          return { size: st.size, mtimeMs: st.mtimeMs }
+        } catch {
+          return null
+        }
+      },
+      processAlive: pid => typeof this.win?.processAlive === 'function' ? this.win.processAlive(pid) : true,
+      fingerprint: async () => null
+    }
+  }
+  async watchDownload(j, goal) {
+    const dir = path.join(os.homedir(), 'Downloads')
+    const nameMatch = /"([^"]+)"/.exec(goal)
+    this.state(j, 'watching', 'Watching Downloads' + (nameMatch ? ' for ' + nameMatch[1] : '') +
+      ' — completion is signalled by the browser removing its partial file')
+    const watcher = createWatcher({
+      type: 'download',
+      dir,
+      name: nameMatch?.[1],
+      signal: j.signal,
+      timeoutMs: 1800000
+    }, this.watcherProbes())
+    const result = await watcher.promise
+    if (result.type === 'complete') return 'Download finished: ' + result.file + ' (' +
+      Math.round(result.size / 1024) + ' KB) in Downloads.'
+    if (result.type === 'cancelled') throw Error('Download watch cancelled.')
+    throw Error('Timed out after 30 minutes waiting for the download to finish. Nothing was assumed complete.')
+  }
+  async watchPath(j, targetPath, goal) {
+    this.state(j, 'watching', 'Watching ' + targetPath + ' for a genuine change')
+    const watcher = createWatcher({
+      type: 'file',
+      path: targetPath,
+      expect: /\b(appear|created|exists)\b/i.test(goal) ? 'appear' : 'change',
+      signal: j.signal,
+      timeoutMs: 1800000
+    }, this.watcherProbes())
+    const result = await watcher.promise
+    if (result.type === 'complete') return 'Watch signal received for ' + targetPath +
+      (result.kind === 'file-appear' ? ': the file now exists.' : ': the file changed.')
+    if (result.type === 'cancelled') throw Error('File watch cancelled.')
+    throw Error('Timed out after 30 minutes. ' + targetPath + ' showed no change, so nothing was assumed.')
+  }
+  async watchProcess(j, goal) {
+    const pid = j.target?.pid
+    this.state(j, 'watching', 'Watching process ' + pid + ' for exit')
+    const watcher = createWatcher({
+      type: 'process',
+      pid,
+      signal: j.signal,
+      timeoutMs: 1800000
+    }, this.watcherProbes())
+    const result = await watcher.promise
+    if (result.type === 'complete') return 'Process ' + pid + ' has exited.'
+    if (result.type === 'cancelled') throw Error('Process watch cancelled.')
+    throw Error('Timed out after 30 minutes. Process ' + pid + ' is still running as far as can be verified.')
+  }
+  async watchScreen(j, goal) {
+    const t = j.target
+    this.state(j, 'watching', 'Watching ' + (t?.title || 'the selected window') + ' for a screen change')
+    const probes = this.watcherProbes()
+    probes.fingerprint = async () => {
+      try {
+        const cap = await this.win.capture(t, j.signal, j.s.display, {
+          regionDip: typeof this.win.bounds === 'function' ? this.win.bounds(t) : undefined
+        })
+        return cap?.fingerprint ?? null
+      } catch {
+        return null
+      }
+    }
+    const watcher = createWatcher({
+      type: 'screen',
+      id: t?.handle,
+      signal: j.signal,
+      timeoutMs: 600000
+    }, probes)
+    const result = await watcher.promise
+    if (result.type === 'complete') return 'The window contents changed (' + (t?.title || 'selected window') + ').'
+    if (result.type === 'cancelled') throw Error('Screen watch cancelled.')
+    throw Error('Timed out after 10 minutes with no verified change. Inactivity alone was not treated as a change.')
+  }
   async watch(j, goal) {
+    // Genuine-signal watchers first (see app/watchers.js); the UIA
+    // generation watcher below remains the path for editor/browser scopes.
+    if (/download/i.test(goal)) return this.watchDownload(j, goal)
+    const pathMatch = /"([^"]+)"/.exec(goal) || /([A-Za-z]:\\[^\s"']+)/.exec(goal) ||
+      /([A-Za-z]:\/[^\s"']+)/.exec(goal)
+    if (pathMatch && /\b(file|folder|directory|path|appear|created|change|finish|complete|exists)\b/i.test(goal))
+      return this.watchPath(j, pathMatch[1], goal)
+    if (/\b(screen|page)\b[^.]*\b(change|changes|update|updates|refresh|reload)\b/i.test(goal) && j.target)
+      return this.watchScreen(j, goal)
+    if (/\b(process|app|window|program)\b[^.]*\b(close|closes|exit|exits|finish|finished|end|ends)\b/i.test(goal) && j.target?.pid)
+      return this.watchProcess(j, goal)
     const t = j.target
     if (!t || !['vscode', 'gemini', 'chatgpt', 'browser'].includes(t.scope)) throw Error(
       'Select the editor or browser with the active response first.')

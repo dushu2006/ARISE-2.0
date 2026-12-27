@@ -121,6 +121,7 @@ function realtime(v, s, id, setup, Socket = WebSocket) {
           mode: 'live',
           sampleRate: 24000,
           microphone: s.microphone,
+          sensitivity: s.micSensitivity,
           id
         })
         v.deadline = setTimeout(() => v.idle(), 900000)

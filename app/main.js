@@ -384,11 +384,12 @@ function settings(values) {
       ...s
     }
   for (const k of ['wake', 'talk', 'reduceMotion', 'notify', 'autoHide', 'localOnly', 'allowFallback', 'vision',
-      'startup', 'learn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
+      'startup', 'learn', 'autoLearn', 'history', 'liveVision', 'reviewSpeech', 'quickLaunch', 'autoActions',
       'particlesEnabled', 'particlePointer', 'particlePowerSave', 'taskStartAck', 'announceCompletion',
       'announceProgress'
     ])
     if (typeof values[k] === 'boolean') next[k] = values[k]
+  if (Number.isFinite(values.micSensitivity)) next.micSensitivity = Math.min(2, Math.max(.5, values.micSensitivity))
   if (['visual', 'local'].includes(values.voiceFallback)) next.voiceFallback = values.voiceFallback
   else if ('voiceFallback' in values) next.voiceFallback = 'visual'
   if (['concise', 'balanced', 'detailed'].includes(values.verbosity)) next.verbosity = values.verbosity

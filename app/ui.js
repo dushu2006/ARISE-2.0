@@ -340,7 +340,8 @@ function draw() {
             ['live', 'Gemini Live · direct voice']
           ]), f('voice', 'Windows voice', 'select', [
           ['', 'Default English voice'], ...speechSynthesis.getVoices().map(v => v.name)
-        ]), f('rate', 'Speaking speed', 'range', [.6, 1.7, .05]), f('volume', 'Volume', 'range', [0, 1, .05])),
+        ]), f('rate', 'Speaking speed', 'range', [.6, 1.7, .05]), f('volume', 'Volume', 'range', [0, 1, .05]),
+          f('micSensitivity', 'Microphone sensitivity (higher = louder voice needed)', 'range', [.5, 2, .1])),
         f('talk', 'Speak answers aloud', 'checkbox'), f('wake',
           'Listen locally for “ARISE” using Windows speech', 'checkbox'),
         p(
@@ -454,7 +455,8 @@ function draw() {
           ['active', 'Target display'],
           ['primary', 'Primary display'], ...(data.displays || [])
         ]), f('history', 'Keep local conversation and task history', 'checkbox'), f('learn',
-          'Learn repeat workflows and suggest new skills', 'checkbox'), f('allowFallback',
+          'Learn repeat workflows and suggest new skills', 'checkbox'), f('autoLearn',
+          'Automatically save successful multi-step tasks as workflows (parameterised for reuse)', 'checkbox'), f('allowFallback',
           'Try other eligible profiles if the selected provider fails', 'checkbox')),
       row(button('Save settings', () => save('save', Object.fromEntries(Object.entries(fields).map(([k, x]) => [
         k, x.val
@@ -632,15 +634,18 @@ function draw() {
       p(
         'Use {{input}} as a search topic or inside document text. Use {{result}} to insert the previous result. Say “run skill NAME with TOPIC”.'
         ),
-      arg.el, ...data.skills.map(x => item(x.name, x.data.join(' → '), button(x.approved ? 'Run' : 'Approve',
-        () => x.approved ? submit('run skill ' + x.name + (x.data.some(c => c.includes('{{input}}')) &&
-          arg.val ? ' with ' + arg.val : '')) : save('skill', {
-          name: x.name,
-          steps: x.data
-        })), button('Edit', () => {
-        name.input.value = x.name;
-        steps.input.value = x.data.join('\n')
-      }), button('Remove', () => save('dropSkill', x.name), 'warn')))))
+      arg.el, ...data.skills.map(x => {
+        const tpl = x.template || x.data || []
+        return item(x.name + (x.workflow?.invalid ? ' (invalid — edit to repair)' : ''), tpl.join(' → '), button(x.approved ? 'Run' : 'Approve',
+          () => x.approved ? submit('run skill ' + x.name + (tpl.some(c => c.includes('{{input}}') || /\{\{p\d+\}\}/.test(c)) &&
+            arg.val ? ' with ' + arg.val : '')) : save('skill', {
+            name: x.name,
+            steps: tpl
+          })), button('Edit', () => {
+          name.input.value = x.name;
+          steps.input.value = tpl.join('\n')
+        }), button('Remove', () => save('dropSkill', x.name), 'warn'))
+      })))
     const scope = field('Application', 'select', 'general', Object.keys(data.groups).map(x => [x, data.labels[
         x] || x[0].toUpperCase() + x.slice(1)])),
       phrase = field('Spoken command'),

@@ -177,7 +177,8 @@ class Voice {
       this.send('capture', {
         mode: whisper.engine(s)!=='windows' ? 'whisper' : 'command',
         id,
-        microphone: s.microphone
+        microphone: s.microphone,
+        sensitivity: s.micSensitivity
       })
       return
     }
@@ -386,6 +387,7 @@ class Voice {
         this.send('capture', {
           mode: 'live',
           microphone: s.microphone,
+          sensitivity: s.micSensitivity,
           id
         })
         this.deadline = setTimeout(() => this.idle(), 15 * 60000)

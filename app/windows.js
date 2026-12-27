@@ -180,7 +180,8 @@ function desktop(electron) {
     nextWin = user.func('uintptr_t GetWindow(uintptr_t, uint32_t)'),
     isVisible = user.func('int IsWindowVisible(uintptr_t)')
   const open = kernel.func('uintptr_t OpenProcess(uint32_t,int,uint32_t)'),
-    close = kernel.func('int CloseHandle(uintptr_t)')
+    close = kernel.func('int CloseHandle(uintptr_t)'),
+    exitCodeFor = kernel.func('int GetExitCodeProcess(uintptr_t,_Out_ uint32_t *)')
   const image = kernel.func('int QueryFullProcessImageNameW(uintptr_t,uint32_t,void *,_Inout_ uint32_t *)')
   const getScreen = h => screen.getDisplayMatching(bounds(h))
 
@@ -687,7 +688,30 @@ function desktop(electron) {
     }
     throw Error('Unsupported desktop step.')
   }
+  // Genuine process-liveness probe for completion watchers. Fail-safe: if
+  // the process cannot be opened (e.g. elevated integrity level), report
+  // alive rather than falsely signalling completion.
+  function processAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 0) return false
+    let handle = 0
+    try {
+      handle = open(0x1000, 0, pid) // PROCESS_QUERY_LIMITED_INFORMATION
+    } catch {
+      return true
+    }
+    if (!handle) return true
+    try {
+      const code = Buffer.alloc(4)
+      if (!exitCodeFor(handle, code)) return true
+      return code.readUInt32LE(0) === 259 // STILL_ACTIVE
+    } catch {
+      return true
+    } finally {
+      try { close(handle) } catch {}
+    }
+  }
   return {
+    processAlive,
     userInput: () => input.typing() || input.pressing(),
     target,
     inspect,
