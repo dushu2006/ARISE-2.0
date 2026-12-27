@@ -45,11 +45,48 @@ function shouldAnnounceCompletion(settings = {}, context = {}) {
   return true
 }
 
+// Delayed-acknowledgement guard. A task-start ack is sometimes scheduled
+// ~1.3s after the task begins (Live mode) to let fast tasks finish first.
+// The scheduled acknowledgement must NEVER fire after the task completed,
+// was cancelled, or was superseded by a newer task — a late "On it" after
+// the answer (or after cancellation) is worse than none. schedule()
+// supersedes any pending ack; invalidate() cancels it permanently.
+function createDelayedAckGuard() {
+  let generation = 0,
+    timer = null
+  const clearTimer = () => {
+    if (timer !== null) {
+      clearTimeout(timer)
+      timer = null
+    }
+  }
+  return {
+    generation: () => generation,
+    pending: () => timer !== null,
+    invalidate() {
+      generation++
+      clearTimer()
+    },
+    schedule(delayMs, fire) {
+      generation++
+      clearTimer()
+      const gen = generation
+      timer = setTimeout(() => {
+        timer = null
+        if (gen === generation) fire()
+      }, Math.max(0, delayMs))
+      if (typeof timer.unref === 'function') timer.unref()
+      return gen
+    }
+  }
+}
+
 const api = {
   ackPhrase,
   shouldAckOnStart,
   shouldAnnounceCompletion,
   voiceFallbackAllowsLocal,
+  createDelayedAckGuard,
   ACK_PHRASES
 }
 if (typeof module !== 'undefined' && module.exports) module.exports = api

@@ -816,7 +816,7 @@ async function initialize() {
     const meter = $('inputLevel');
     if (meter) meter.value = level
   }, fxAudio, pkt => window.arise.sendFx?.('audioFx', pkt))
-  let lastAudio=0,acknowledging=false
+  let lastAudio=0,acknowledging=false,ackGuard=null
   const stream = sentenceStream(t => media.say(t, s))
   for (const key of Object.keys(tabs).filter(t => t !== 'settings')) {
     const b = button(tabs[key], () => navigate(key), 'nav', key);
@@ -900,18 +900,21 @@ async function initialize() {
         // user explicitly enabled taskStartAck (see app/ack.js).
         if(v.liveTask&&mic==='live'&&pending.size===1){
           const before=lastAudio
-          setTimeout(()=>{
+          // Guarded delay: completion, cancellation, a spoken answer, or a
+          // newer task invalidates the pending ack so it can never fire late.
+          (ackGuard ||= window.AriseAck.createDelayedAckGuard()).schedule(1300, ()=>{
             if(pending.has(v.id)&&mic==='live'&&lastAudio===before&&window.AriseAck?.shouldAckOnStart(s,{speaking})){
               acknowledging=true
               media.say(window.AriseAck.ackPhrase(s),{...s,modelMode:'standard'})
             }
-          },1300)
+          })
         }
         partial = ''
         if (v.ack && mic !== 'live' && window.AriseAck?.shouldAckOnStart(s, {speaking})) media.say(window.AriseAck.ackPhrase(s), {...s,modelMode:'standard'})
         reflect();
         break
       case 'end':
+        ackGuard?.invalidate(); // task finished: a delayed ack must not fire now
         stream.drop(v.id);
         pending.delete(v.id);
         partial = '';
@@ -923,6 +926,7 @@ async function initialize() {
         if (tab === 'chat') chat();
         break
       case 'answer':
+        ackGuard?.invalidate(); // result arrived: acknowledging now would be late noise
         partial = '';
         if (!v.live && mic !== 'live' && !(v.completionOnly && s.announceCompletion === false)) stream.update(v.id, v.text, true);
         break
@@ -945,6 +949,7 @@ async function initialize() {
       case 'stop':
       case 'silence':
       case 'audioInterrupt':
+        ackGuard?.invalidate(); // cancelled/interrupted: no delayed ack may fire
         acknowledging=false;lastAudio++;media.clear();
         fxState?.applyEvent(key === 'audioInterrupt' ? 'interrupted' : 'stop')
         break
@@ -957,6 +962,7 @@ async function initialize() {
         media.output(v, s);
         break
       case 'audioStop':
+        ackGuard?.invalidate();
         media.stop();
         break
     }
