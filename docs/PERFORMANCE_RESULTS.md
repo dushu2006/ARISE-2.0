@@ -35,3 +35,26 @@ Run the app on the target machine, perform representative commands
 and included in the UI snapshot) plus the on-screen elapsed readout.
 Add stage marks for STT/TTS/provider TTFT per `PERFORMANCE_BASELINE.md`
 before quoting P95/P99 for voice paths.
+
+## Pass 2 addendum (2026-12-27)
+
+`npm run bench` (alias `bench:windows`) supersedes `tools/bench.cjs`:
+
+| Path | p50 | p95 | p99 | n |
+|---|---|---|---|---|
+| route: open calculator | 0.003ms | 0.005ms | 0.035ms | 2000 |
+| route: open chrome | 0.002ms | 0.004ms | 0.016ms | 2000 |
+| route: bring back the chrome window | 0.002ms | 0.003ms | 0.007ms | 2000 |
+| route: system status | 0.002ms | 0.002ms | 0.006ms | 2000 |
+| ack policy | 0.000ms | 0.000ms | 0.000ms | 2000 |
+| workflow bindParams | 0.002ms | 0.002ms | 0.009ms | 1000 |
+| workflow generalize | 0.024ms | 0.052ms | 0.096ms | 200 |
+| circuit breaker available/record | 0.000ms | 0.000ms | 0.000ms | 1000 |
+| trace begin+4 stages+end | 0.004ms | 0.005ms | 0.024ms | 1000 |
+
+Environment: Linux sandbox, Node v22.22.3, 2 CPUs — logic cost only, not
+Windows E2E latency. End-to-end stage timing now exists in-app: every task
+carries a trace id with routed/planned/spoken/verified/complete segments
+recorded as `trace:*` samples in the perf snapshot; quote those from a real
+Windows voice session for wake→first-audio numbers. See
+`docs/PASS2_FINAL_REPORT.md`.
