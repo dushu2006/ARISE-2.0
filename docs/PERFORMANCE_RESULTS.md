@@ -58,3 +58,14 @@ carries a trace id with routed/planned/spoken/verified/complete segments
 recorded as `trace:*` samples in the perf snapshot; quote those from a real
 Windows voice session for wake→first-audio numbers. See
 `docs/PASS2_FINAL_REPORT.md`.
+
+## Pass-3 addendum (2026-12-27)
+
+Router micro-benchmark re-run (`node tools/bench.cjs`, Linux sandbox,
+warm JIT, logic cost only): "open chrome" p50 0.003ms / p95 0.006ms /
+p99 0.042ms (n=2000); "search youtube for comedy videos" p50 0.002ms.
+Traces now carry a `cold` flag for the first 3 tasks so cold vs warm can
+be separated in-app; an `ocr` stage is marked in the vision path.
+End-to-end targets (wake→audio, capture, launch, FPS) are still
+unmeasured until a traced session on the target Victus — see
+`docs/PASS3_FINAL_REPORT.md`.

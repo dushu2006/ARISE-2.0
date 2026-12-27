@@ -53,3 +53,25 @@ real launches per mechanism, Live/Realtime audio, provider speech, OCR
 accuracy, wake behaviour, particle FPS, sleep/resume, installer smoke.
 Dedicated monitoring shader channel and per-command terminal completion
 remain documented follow-ups, not silent gaps.
+
+## Pass-3 addendum (2026-12-27)
+
+Phase 1 audit wired the disconnected pass-2 pieces: plan snapshots persist
+under `plan:pending` and resume at startup (`engine.resume()` preserves
+completed steps/indexes, reruns only retry-safe pending steps, reports
+failed/blocked steps); existing-skill edits use `store.updateSkill`;
+capability alternatives, perception freshness/tiers, lock keys and ack
+helpers are called from production paths; traces + breaker snapshot are
+exposed in main. Phase 3 added contextual routing (`repeat-modified`,
+`refocus-last`, `replay-video`, `open-project`, `watch-command`,
+screen-error `vision`) and runtime recent-target/video memory, bounded
+latest-project scan, genuine spawned-process watching and app
+window-presence watching. Phase 9 completed the dedicated monitoring
+shader channel (`uMonitoring`) plus distinct `planning`/`recovery` states
+— this closes the pass-2 follow-up noted above. Phase 10 added 110
+acceptance scenarios (`test/acceptance.test.js`); Phase 11 added
+simulated stability coverage (`test/stability.test.js`). Dead
+capabilities exports were removed after a caller audit;
+`checkFreshness` now reports fingerprint change vs the previous frame.
+Suite: 225/225 simulated tier. Windows/packaged gates remain BLOCKED
+off-Windows by design — see `docs/PASS3_FINAL_REPORT.md`.
