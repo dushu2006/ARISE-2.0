@@ -536,14 +536,23 @@ function desktop(electron) {
           // Already running wins over launching again for every app type.
           const existing = findWindow(exeName)
           if (existing && !url) {
-            attempts.push('existing window found')
-            focusWindow(existing.handle)
+          attempts.push('existing window found')
+          // Verify focus actually landed before claiming the active window
+          // matches: SetForegroundWindow from a background process is often
+          // denied silently, and reporting success anyway leaves the user
+          // repeating "open notepad" at a window that never came forward.
+          focusWindow(existing.handle)
+          let verified = false
+          for (let round = 0; round < 2 && !verified; round++) {
             for (let i = 0; i < 8; i++) {
               await wait(60, null, { signal })
               const w = target()
-              if (w && w.handle === existing.handle) return 'Active window matches ' + item.name + '.'
+              if (w && w.handle === existing.handle) { verified = true; break }
             }
-            return 'Active window matches ' + item.name + '.'
+            if (!verified) focusWindow(existing.handle)
+          }
+          return verified ? 'Active window matches ' + item.name + '.' :
+            item.name + ' is open, but I could not bring it to the front.'
           }
           if (url) {
             if (/[\r\n\0]/.test(url) || !/^https:\/\/[^/\s]+/i.test(url)) throw Error('No verified Chrome executable.')

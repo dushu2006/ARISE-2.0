@@ -73,6 +73,13 @@ function bargeDecision(rms, state, need = 3) {
 function bargeState() {
   return { floor: .004, run: 0 }
 }
+// Spoken-output dedupe: the identical sentence sent to TTS again within a
+// few seconds is a repeated delivery (same answer re-announced), not a new
+// thing to say. Genuinely repeated answers arrive after the window or with
+// different wording.
+function isRepeatedSpeech(lastKey, lastAt, key, now, windowMs = 5000) {
+  return !!key && key === lastKey && now - lastAt < windowMs
+}
 
 // Ordered, cancellable playback segments. One controller instance owns
 // every audible segment (local TTS, provider TTS, Live PCM) so engines can
@@ -178,6 +185,8 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     queue = [],
     talking = false,
     quietUntil = 0,
+    lastSpokenKey = '',
+    lastSpokenAt = 0,
     voiceId = 0,
     providerContext, pcm = new Set(),
     outAnalyser = null, micAnalyser = null,
@@ -217,7 +226,9 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
   const state = b => {
     if (talking !== b) {
       talking = b;
-      if (!b) quietUntil = Date.now() + 280
+      // Post-playback echo grace: speaker tail (room reflections, device
+      // latency) must decay before the microphone is trusted again.
+      if (!b) quietUntil = Date.now() + 900
       onTalk(b);
       call('speaking', b)
     }
@@ -227,6 +238,7 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
     ++voiceId;
     playback.interrupt('clear') // stops registered sources, bumps generation
     queue = [];
+    lastSpokenKey = ''
     speechSynthesis.cancel()
     providerContext?.close().catch(()=>{})
     providerContext=null
@@ -306,6 +318,10 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
   function say(text, s) {
     if (speechSuppressed || !s.talk || s.speechMuted || s.quiet > Date.now()) return
     const clean = text.replace(/https?:\/\/\S+/gi, 'link').replace(/[*#_`]/g, '').slice(0, 3500)
+    const speechKey = clean.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    if (isRepeatedSpeech(lastSpokenKey, lastSpokenAt, speechKey, Date.now())) return
+    lastSpokenKey = speechKey
+    lastSpokenAt = Date.now()
     const chunks = clean.match(/[^.!?\n]{1,200}[.!?]?/g) || []
     const start = !queue.length && !talking
     for (const chunk of chunks) {
@@ -472,11 +488,12 @@ function voiceMedia(call, onTalk, onLevel = () => {}, audioFx = null, onFxPacket
         onLevel(Math.min(1, rms * 12))
         const muted = talking || Date.now() < quietUntil
         if (mode === 'live') {
-          // Echo-aware barge-in: while ARISE is speaking, forward audio
-          // only when sustained loud frames indicate the USER speaking
-          // (not speaker echo at the adaptive floor). Outside playback
-          // all audio streams to the provider normally.
-          const pass = !talking || bargeDecision(rms, captureState.barge).pass
+          // Echo-aware barge-in: while ARISE is speaking — and during the
+          // short post-playback grace while speaker tail decays — forward
+          // audio only when sustained loud frames indicate the USER
+          // speaking (not speaker echo at the adaptive floor). Outside
+          // playback and its grace, all audio streams normally.
+          const pass = !muted || bargeDecision(rms, captureState.barge).pass
           if (pass) speechSuppressed = false // the user spoke again: speech may resume
           call('audio', {
             id,
@@ -589,4 +606,4 @@ function wav(parts, count) {
   }
   return b
 }
-if(typeof module!=='undefined')module.exports={wav,bargeDecision,bargeState,PlaybackController,speechGate}
+if(typeof module!=='undefined')module.exports={wav,bargeDecision,bargeState,PlaybackController,speechGate,isRepeatedSpeech}

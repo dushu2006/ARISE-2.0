@@ -84,6 +84,16 @@ live inside the encrypted `settings` value).
   off, each click still waits for your approval by design.
 - Provider 503/auth errors → read the classified message; wait out the
   cooldown or fix the key/model; local commands keep working.
+- Same command keeps repeating (“type …” typed again and again) →
+  that is speaker echo: the microphone re-heard ARISE’s own spoken
+  result. Pass 7 suppresses repeats during/just after playback and
+  surfaces them as review transcripts instead of executing. If it still
+  happens, lower the speaker volume or use headphones, move the mic away
+  from the speakers, and tell us — the trace stages
+  `voice.final.duplicateSuppressed` / `live.input.echoSuppressed` show
+  whether suppression engaged. If `open <app>` answers “is open, but I
+  could not bring it to the front”, Windows denied the background focus
+  request; click the app window once yourself, then retry.
 - App not found → Apps tab → Rescan, or register its `.exe` under an alias.
 - Elevated (admin) target windows may reject input (UAC isolation);
   run ARISE at a matching integrity level or choose another route.

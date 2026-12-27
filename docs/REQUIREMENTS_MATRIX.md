@@ -152,3 +152,31 @@ NOT_IMPLEMENTED=1. New on-device gates (wake startup/language,
 interactive wake detection, harmless Settings UIA click latency) are
 BLOCKED until run on the laptop — no Windows speed target is claimed.
 See `docs/PASS6_WAKE_CLICK_REPORT.md`.
+
+## Pass-7 addendum — repeated-command (echo) loops
+
+Evidence: laptop transcript after pass 6 — `open notepad` ×7 answered only
+“Active window matches Notepad.”, `type at all` ×8 typed into the letter
+each time, one acknowledgement spoken 3–4 times. Root causes: Live audio
+forwarding resumed the instant playback ended (280 ms grace ineffective),
+Live transcription guard had no post-playback window or text comparison,
+local duplicate guard was same-capture/1.5 s only, existing-window `open`
+claimed an active match without verifying foreground focus, and spoken
+output had no dedupe.
+
+Fixes: 900 ms post-playback grace with barge-gated Live forwarding
+(`app/media.js`); `_recentPlayback()` + assistant-output ring +
+`_echoLike()` fuzzy guard in Live transcription/tool-call paths and local
+`finish()` (`app/voice.js`), consecutive-identical-final suppression
+within 15 s when playback intervened (surfaced as review transcript, not
+executed); `media.say` identical-sentence dedupe (5 s); verified-focus
+result for already-running apps with an honest “open, but I could not
+bring it to the front” fallback (`app/windows.js`); Live prompt no longer
+speaks dictation aloud before typing. Pass-5 intent budgets/claims and
+pass-6 wake lifecycle unchanged underneath.
+
+Evidence: simulated suite 298/298 (10 new tests in `test/pass7.test.js`);
+diagnose PASS incl. pass-7 line; Linux checker unchanged PASS=1
+BLOCKED=24 NOT_IMPLEMENTED=1. Speaker-echo behaviour and foreground-focus
+denials are device acoustics/OS policy — on-laptop verification steps in
+`docs/PASS7_LOOP_FIX_REPORT.md`; no Windows claim made.

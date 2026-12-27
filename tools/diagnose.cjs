@@ -78,6 +78,23 @@ try {
 }
 
 try {
+  const { Voice } = require('../app/voice')
+  const { isRepeatedSpeech } = require('../app/media')
+  const probe = new Voice({ settings: () => ({}) }, () => {}, async () => {})
+  probe._noteAssistantOutput('I have searched for the song again and the results are on your screen, Sir.')
+  const checks = [
+    probe._echoLike('search for the song again') === true,
+    probe._echoLike('open a new spreadsheet') === false,
+    isRepeatedSpeech('same line', 1000, 'same line', 3000) === true,
+    isRepeatedSpeech('same line', 1000, 'same line', 9000) === false
+  ]
+  report(checks.every(Boolean) ? 'PASS' : 'FAIL', 'pass-7 echo-loop logic',
+    'post-playback grace, fuzzy self-echo, duplicate-final and repeated-speech suppression')
+} catch (e) {
+  report('FAIL', 'pass-7 echo-loop logic', e.message)
+}
+
+try {
   require('../app/circuit'); require('../app/engine'); require('../app/capabilities')
   require('../app/workflows'); require('../app/watchers'); require('../app/locks')
   require('../app/perception'); require('../app/ack'); require('../app/perf')
