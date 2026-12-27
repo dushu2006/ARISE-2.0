@@ -13,7 +13,7 @@ const {
 const { liveSetup } = require('../app/voice')
 const { route } = require('../app/router')
 const { Perf } = require('../app/perf')
-const { classifyProviderError, eligibleProfiles, providerCooldowns } = require('../app/ai')
+const { classifyProviderError, eligibleProfiles, breakers } = require('../app/ai')
 
 test('Phase 3 defaults: no task-start acknowledgement and no silent voice switch', () => {
   assert.equal(defaults.taskStartAck, false)
@@ -159,15 +159,21 @@ test('Provider errors are classified and cooled-down profiles are skipped', () =
   assert.equal(classifyProviderError(429), 'rate-limit')
   assert.equal(classifyProviderError(400), 'client')
   const profiles = [
-    { id: 'a', provider: 'NVIDIA', url: 'https://integrate.api.nvidia.com/v1', keys: ['k'] },
-    { id: 'b', provider: 'Groq', url: 'https://api.groq.com/openai/v1', keys: ['k'] }
+    { id: 'a', provider: 'NVIDIA', url: 'https://integrate.api.nvidia.com/v1', keys: ['k'], vision: true },
+    { id: 'b', provider: 'Groq', url: 'https://api.groq.com/openai/v1', keys: ['k'], vision: true }
   ]
   const s = { profiles, localOnly: false, allowFallback: true }
-  providerCooldowns.set('a', Date.now() + 60000)
+  // Capability-scoped: an open *vision* breaker for profile a must not
+  // remove it from conversation eligibility (second-pass fix).
+  breakers.clear()
+  const visionBreaker = breakers.forProfile(profiles[0], 'vision', 0)
+  visionBreaker.recordFailure(); visionBreaker.recordFailure(); visionBreaker.recordFailure()
   try {
-    assert.deepEqual(eligibleProfiles(s, false).map(p => p.id), ['b'])
+    assert.equal(visionBreaker.status().state, 'open')
+    assert.deepEqual(eligibleProfiles(s, { capability: 'vision' }).map(p => p.id), ['b'])
+    assert.deepEqual(eligibleProfiles(s, false).map(p => p.id), ['a', 'b'])
   } finally {
-    providerCooldowns.delete('a')
+    breakers.clear()
   }
   assert.deepEqual(eligibleProfiles(s, false).map(p => p.id), ['a', 'b'])
 })

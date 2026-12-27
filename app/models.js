@@ -64,30 +64,48 @@ async function speech(s, input, get = fetch) {
   const p = s.profiles.find(x => x.id === s.realtimeProfile)
   if (!p || s.modelMode !== 'speech' || (s.localOnly && !local(p.url)) || !s.talk || s.quiet > Date.now())
   throw Error('Speech disabled.')
+  // Speech synthesis has its own breaker (capability 'speech-synthesis'),
+  // keyed by the speech model actually requested, using credential 0 (the
+  // first key, as documented). Vision/chat health never affects it.
+  const { breakers } = require('./ai')
+  const breakerProfile = { ...p, model: s.realtimeModel }
+  const breaker = breakers.forProfile(breakerProfile, 'speech-synthesis', 0)
+  if (!breaker.acquire()) throw Error('Provider speech is temporarily unavailable (circuit breaker open).')
   const headers = {
     'Content-Type': 'application/json'
   }
   if (p.keys[0]) headers.Authorization = 'Bearer ' + p.keys[0]
-  const res = await get(p.url + '/audio/speech', {
-    method: 'POST',
-    headers,
-    redirect: 'error',
-    signal: AbortSignal.timeout(12000),
-    body: JSON.stringify({
-      model: s.realtimeModel,
-      voice: s.realtimeVoice,
-      input: String(input).slice(0, 1000),
-      response_format: 'wav'
+  let recorded = false
+  try {
+    const res = await get(p.url + '/audio/speech', {
+      method: 'POST',
+      headers,
+      redirect: 'error',
+      signal: AbortSignal.timeout(12000),
+      body: JSON.stringify({
+        model: s.realtimeModel,
+        voice: s.realtimeVoice,
+        input: String(input).slice(0, 1000),
+        response_format: 'wav'
+      })
     })
-  })
-  if (!res.ok) throw Error('Speech service rejected the request.')
-  const chunks = []
-  let length = 0
-  for await (const chunk of res.body) {
-    length += chunk.length
-    if (length > 8e6) throw Error('Speech response too large.')
-    chunks.push(chunk)
+    if (!res.ok) {
+      breaker.recordFailure()
+      recorded = true
+      throw Error('Speech service rejected the request.')
+    }
+    const chunks = []
+    let length = 0
+    for await (const chunk of res.body) {
+      length += chunk.length
+      if (length > 8e6) throw Error('Speech response too large.')
+      chunks.push(chunk)
+    }
+    breaker.recordSuccess()
+    return Buffer.concat(chunks)
+  } catch (e) {
+    if (!recorded) breaker.recordFailure()
+    throw e
   }
-  return Buffer.concat(chunks)
 }
 module.exports.speech = speech
