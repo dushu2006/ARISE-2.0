@@ -61,10 +61,10 @@ test('Logo geometry preserves exact aspect ratio, symmetry, negative space and g
   assert.ok(interior > 2500 && edge > 1000 && wisp > 250)
 })
 
-test('State hub supports all 10 states, concurrent priorities, pulses and interruptions', () => {
+test('State hub supports all 11 states, concurrent priorities, pulses and interruptions', () => {
   const hub = createStateHub()
-  assert.equal(hub.states.length, 10)
-  for (const s of ['idle', 'wake', 'listening', 'thinking', 'speaking', 'executing', 'completed', 'error', 'waiting', 'sleeping']) {
+  assert.equal(hub.states.length, 11)
+  for (const s of ['idle', 'wake', 'listening', 'thinking', 'speaking', 'executing', 'monitoring', 'completed', 'error', 'waiting', 'sleeping']) {
     assert.ok(ARISE_STATES.includes(s))
   }
 
@@ -160,4 +160,41 @@ test('Particle engine defines valid WebGL 2 shaders and ordered quality presets'
   assert.match(SIM_VERT, /vNewPos/)
   assert.match(SIM_VERT, /vNewVel/)
   assert.match(RENDER_FRAG, /fragColor/)
+})
+
+test('Monitoring is a distinct state driven by watching tasks', () => {
+  const hub = createStateHub()
+  assert.ok(hub.states.includes('monitoring'))
+  hub.applyEvent('taskState', { status: 'watching' })
+  let snap = hub.getSnapshot()
+  assert.equal(snap.active.monitoring, true)
+  assert.equal(snap.active.executing, false)
+  // Step until weights settle: monitoring becomes primary.
+  for (let i = 0; i < 120; i++) hub.step(0.05)
+  snap = hub.getSnapshot()
+  assert.equal(snap.primary, 'monitoring')
+  assert.ok(snap.weights.monitoring > 0.9)
+  // A running task takes executing back and clears monitoring.
+  hub.applyEvent('taskState', { status: 'running' })
+  for (let i = 0; i < 120; i++) hub.step(0.05)
+  snap = hub.getSnapshot()
+  assert.equal(snap.primary, 'executing')
+  assert.ok(snap.weights.monitoring < 0.05)
+  // Completion clears monitoring too.
+  hub.applyEvent('taskState', { status: 'watching' })
+  hub.applyEvent('taskState', { status: 'completed' })
+  assert.equal(hub.getSnapshot().active.monitoring, false)
+  // Explicit monitoring event + jobs payload.
+  hub.applyEvent('monitoring', { on: true })
+  assert.equal(hub.getSnapshot().active.monitoring, true)
+  hub.applyEvent('jobs', { count: 1, watching: false })
+  assert.equal(hub.getSnapshot().active.monitoring, false)
+  // Interrupt stops monitoring.
+  hub.applyEvent('monitoring', { on: true })
+  hub.applyEvent('interrupted')
+  assert.equal(hub.getSnapshot().active.monitoring, false)
+  // Override can preview monitoring.
+  hub.setOverride({ states: ['monitoring'] })
+  for (let i = 0; i < 120; i++) hub.step(0.05)
+  assert.ok(hub.getSnapshot().weights.monitoring > 0.9)
 })

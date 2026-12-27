@@ -777,7 +777,7 @@ function createParticleEngine(canvas, options = {}) {
     simTime += dt
 
     const hub = stateHub ? stateHub.step(dt, speed) : {
-      weights: { idle: 1, listening: 0, thinking: 0, speaking: 0, executing: 0, waiting: 0, sleeping: 0 },
+      weights: { idle: 1, listening: 0, thinking: 0, speaking: 0, executing: 0, monitoring: 0, waiting: 0, sleeping: 0 },
       pulses: { wake: 0, completed: 0, error: 0 },
       primary: 'idle',
       progress: -1
@@ -803,6 +803,12 @@ function createParticleEngine(canvas, options = {}) {
     const aspect = pw / Math.max(1, ph)
     const w = hub.weights
     const p = hub.pulses
+    // Monitoring is a distinct hub state; in the shader it folds into
+    // calm executing streams plus a waiting hover until a dedicated
+    // shader channel is verified on target hardware.
+    const mon = w.monitoring || 0
+    const execW = Math.min(1, w.executing + mon * 0.5)
+    const waitW = Math.min(1, w.waiting + mon * 0.3)
 
     if (gl) {
       const next = 1 - ping
@@ -817,7 +823,7 @@ function createParticleEngine(canvas, options = {}) {
       gl.uniform1f(simLocs.uIdleMotion, cfg.reduceMotion ? 0.25 : cfg.idleMotion)
       gl.uniform1f(simLocs.uAudioSens, cfg.audioSensitivity)
       gl.uniform4f(simLocs.uW0, w.idle, w.listening, w.thinking, w.speaking)
-      gl.uniform4f(simLocs.uW1, w.executing, w.waiting, w.sleeping, hub.progress)
+      gl.uniform4f(simLocs.uW1, execW, waitW, w.sleeping, hub.progress)
       gl.uniform3f(simLocs.uPulses, p.wake, p.completed, p.error)
       gl.uniform4f(simLocs.uAudio, aud.rms, aud.low, aud.mid, aud.high)
       gl.uniform1fv(simLocs.uSpec, aud.spectrum)
@@ -851,7 +857,7 @@ function createParticleEngine(canvas, options = {}) {
       gl.uniform3f(renderLocs.uPrimaryColor, pCol[0], pCol[1], pCol[2])
       gl.uniform3f(renderLocs.uSecondaryColor, sCol[0], sCol[1], sCol[2])
       gl.uniform4f(renderLocs.uW0, w.idle, w.listening, w.thinking, w.speaking)
-      gl.uniform4f(renderLocs.uW1, w.executing, w.waiting, w.sleeping, hub.progress)
+      gl.uniform4f(renderLocs.uW1, execW, waitW, w.sleeping, hub.progress)
       gl.uniform3f(renderLocs.uPulses, p.wake, p.completed, p.error)
       gl.uniform4f(renderLocs.uAudio, aud.rms, aud.low, aud.mid, aud.high)
 

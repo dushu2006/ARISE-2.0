@@ -10,6 +10,7 @@ const ARISE_STATES = [
   'thinking',
   'speaking',
   'executing',
+  'monitoring',
   'completed',
   'error',
   'waiting',
@@ -26,6 +27,7 @@ function createStateHub() {
     recognizing: false,
     thinking: false,
     executing: false,
+    monitoring: false,
     speaking: false,
     waiting: false,
     muted: false,
@@ -41,6 +43,7 @@ function createStateHub() {
     thinking: 0,
     speaking: 0,
     executing: 0,
+    monitoring: 0,
     waiting: 0,
     sleeping: 0
   }
@@ -85,40 +88,55 @@ function createStateHub() {
         const status = payload.status
         if (status === 'planning') {
           active.thinking = true
-        } else if (status === 'running' || status === 'watching') {
+        } else if (status === 'running') {
           active.thinking = false
           active.executing = true
+          active.monitoring = false
           if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
             active.progress = clamp01(payload.progress)
           }
+        } else if (status === 'watching') {
+          // Distinct from executing: ARISE is waiting on an external
+          // genuine signal (download, file, process, generation), not
+          // actively driving the desktop.
+          active.thinking = false
+          active.executing = false
+          active.monitoring = true
         } else if (status === 'approval') {
           active.waiting = true
           active.thinking = false
         } else if (status === 'completed') {
           active.thinking = false
           active.executing = false
+          active.monitoring = false
           active.waiting = false
           active.progress = -1
           triggerPulse('completed', 1.15)
         } else if (status === 'failed' || status === 'partial' || status === 'unconfirmed') {
           active.thinking = false
           active.executing = false
+          active.monitoring = false
           active.waiting = false
           active.progress = -1
           triggerPulse('error', 1.0)
         } else if (status === 'cancelled') {
           active.thinking = false
           active.executing = false
+          active.monitoring = false
           active.waiting = false
           active.progress = -1
         }
         break
       }
+      case 'monitoring':
+        active.monitoring = !!payload.on
+        break
       case 'jobs': {
         const count = Number(payload.count ?? 0)
         const pendingApproval = !!payload.waiting
         const planning = !!payload.thinking
-        active.executing = count > 0 && !planning && !pendingApproval
+        if (payload.watching !== undefined) active.monitoring = !!payload.watching
+        active.executing = count > 0 && !planning && !pendingApproval && !active.monitoring
         active.thinking = planning
         active.waiting = pendingApproval
         if (typeof payload.progress === 'number' && Number.isFinite(payload.progress)) {
@@ -146,6 +164,7 @@ function createStateHub() {
       case 'stop':
         active.thinking = false
         active.executing = false
+        active.monitoring = false
         active.waiting = false
         active.speaking = false
         active.recognizing = false
@@ -177,6 +196,7 @@ function createStateHub() {
       recognizing: false,
       thinking: override.states.has('thinking'),
       executing: override.states.has('executing'),
+      monitoring: override.states.has('monitoring'),
       speaking: override.states.has('speaking'),
       waiting: override.states.has('waiting'),
       sleeping: override.states.has('sleeping'),
@@ -189,6 +209,7 @@ function createStateHub() {
       thinking: 0,
       speaking: 0,
       executing: 0,
+      monitoring: 0,
       waiting: 0,
       sleeping: 0
     }
@@ -198,6 +219,7 @@ function createStateHub() {
     if (src.speaking) {
       t.speaking = 1
       if (src.executing) t.executing = 0.42
+      if (src.monitoring) t.monitoring = 0.5
       if (src.listening) t.listening = 0.18
       return t
     }
@@ -214,6 +236,14 @@ function createStateHub() {
     }
     if (src.listening) {
       t.listening = 1
+      if (src.executing) t.executing = 0.45
+      if (src.monitoring) t.monitoring = 0.4
+      return t
+    }
+    if (src.monitoring) {
+      // Watchers run alongside other work: monitoring can layer under
+      // executing, but it is its own primary state when alone.
+      t.monitoring = 1
       if (src.executing) t.executing = 0.45
       return t
     }
