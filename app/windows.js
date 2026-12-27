@@ -714,7 +714,20 @@ function desktop(electron) {
       try { close(handle) } catch {}
     }
   }
+  // Terminal shell integration: spawn a user-requested command as its own
+  // process and return its pid, so completion is the genuine process-exit
+  // signal (not inactivity heuristics in someone's terminal window).
+  function spawnWatched(command) {
+    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', String(command)], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    child.unref()
+    return child.pid
+  }
   return {
+    spawnWatched,
     processAlive,
     userInput: () => input.typing() || input.pressing(),
     target,

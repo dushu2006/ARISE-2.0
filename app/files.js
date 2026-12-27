@@ -1,5 +1,6 @@
 'use strict'
 const fs = require('node:fs/promises'),
+  fss = require('node:fs'),
   path = require('node:path')
 const {
   crc32,
@@ -138,10 +139,53 @@ async function files(root, op, arg, pdf, signal) {
   if (!(await fs.readFile(dest)).equals(data)) throw Error('The file could not be verified.')
   return 'Saved and checked ' + dest
 }
+const PROJECT_EXTS = {
+  python: 'py', javascript: 'js', typescript: 'ts', java: 'java', rust: 'rs',
+  'c++': 'cpp', cpp: 'cpp', 'c#': 'cs', csharp: 'cs', go: 'go', ruby: 'rb', php: 'php'
+}
+const PROJECT_SKIP = new Set(['node_modules', 'appdata', 'program files', 'program files (x86)',
+  'windows', '$recycle.bin', 'system volume information'])
+
+// Most recently modified directory (depth <= 2 under baseDir) that looks
+// like a project of the given kind: it directly contains a source file
+// with the kind's extension. Bounded scan; returns null when none qualifies.
+function latestProjectDir(kind, baseDir) {
+  const ext = PROJECT_EXTS[String(kind || '').toLowerCase()] ||
+    String(kind || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!ext) return null
+  const os = require('node:os')
+  const base = baseDir || os.homedir()
+  let best = null
+  const consider = (dir, depth) => {
+    let entries
+    try {
+      entries = fss.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    if (entries.some(e => e.isFile() && e.name.toLowerCase().endsWith('.' + ext))) {
+      let mtimeMs = 0
+      try {
+        mtimeMs = fss.statSync(dir).mtimeMs
+      } catch {}
+      if (!best || mtimeMs > best.mtimeMs) best = { dir, mtimeMs }
+    }
+    if (depth >= 2) return
+    for (const e of entries) {
+      if (!e.isDirectory() || e.name.startsWith('.')) continue
+      if (PROJECT_SKIP.has(e.name.toLowerCase())) continue
+      consider(path.join(dir, e.name), depth + 1)
+    }
+  }
+  consider(base, 0)
+  return best ? best.dir : null
+}
+
 module.exports = {
   office,
   csv,
   filename,
   files,
-  escapeXml
+  escapeXml,
+  latestProjectDir
 }

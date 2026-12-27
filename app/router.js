@@ -131,6 +131,9 @@ function route(raw, scope = 'general', custom = {}) {
     .test(s)) return direct('control', s)
   if (/^(?:end|stop|close|turn off|disconnect|exit|quit) (?:the )?(?:voice|listening|live(?: voice| session)?|mic(?:rophone)?)$/.test(s))
     return direct('control', 'end voice')
+  if ((m =
+      /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again)(?:,?\s+but\s+(?:now\s+)?(?:use|with)\s+(.+?))(?:\s+this time)?$/
+      .exec(s))) return direct('repeat-modified', m[1])
   if (
     /^(?:(?:okay|ok)[, ]+)?(?:again|repeat|do (?:it|that) again|once more|repeat that|try again|a little more|more|even more)$/
     .test(s)) return direct('repeat')
@@ -151,6 +154,20 @@ function route(raw, scope = 'general', custom = {}) {
     ms: duration(m[2], m[3]),
     note: m[1]
   })
+  if ((m =
+      /^(?:run|execute)\s+(.+?)(?:\s+in\s+(?:the\s+)?terminal)?\s+and\s+(?:tell|notify|inform)\s+me\s+when\s+(?:it|that)\s+finishes$/
+      .exec(s))) return direct('watch-command', m[1])
+  if ((m =
+      /^bring back the (document|file|spreadsheet|presentation|drawing|code|window) i was (?:editing|working on|using)$/
+      .exec(s))) return direct('refocus-last', m[1])
+  if (/video i watched (?:yesterday|earlier|before|last (?:night|time|week))/.test(s) &&
+    /\b(?:play|open|resume|reopen|show)\b/.test(s)) return direct('replay-video', s)
+  if ((m =
+      /^find (?:my )?(?:latest|most recent) ([a-z0-9+#.]+) project and open it in (.+)$/.exec(s)))
+    return direct('open-project', {
+      kind: m[1],
+      app: m[2]
+    })
   if (/^(?:watch |monitor |notify me when |tell me when |call me when |review when )/.test(s) &&
     !/^(?:watch|monitor) (?:my |the |this )?screen\b/.test(s)) return direct('watch', original)
   const key = binding(scope, s, custom)
@@ -201,6 +218,8 @@ function route(raw, scope = 'general', custom = {}) {
     return direct('vision', s)
   if ((m = /^((?:what(?:'s| is) on (?:my |the |this )?screen|(?:read|look at|watch|monitor|analy[sz]e) (?:my |the |this )?screen|screen))(?:[,: ]+(.+))?$/.exec(s)))
     return direct('vision', m[2] || (/^read\b/.test(m[1]) ? m[1] : 'Describe the visible window and any errors.'))
+  if (/^(?:check )?(?:what|which) error\b.*\bscreen\b|error (?:is )?(?:showing|visible) (?:on|in) (?:my|the) screen/.test(s))
+    return direct('vision', 'Explain the error visible on screen and how to solve it.')
   if ((m = /^(double|right)[ -]click(?: (?:on |at )?(?:here|there|it|the target|current (?:position|spot|cursor)))?$/.exec(s)))
     return direct('click', {
       cursor: true,
@@ -309,10 +328,30 @@ const searchUrl = ({
   github: 'https://github.com/search?q=',
   wikipedia: 'https://en.wikipedia.org/w/index.php?search='
 })[engine] + encodeURIComponent(query)
+// "Do that again, but use Edge this time": swap the previously used
+// app/browser token in the last goal for the replacement. Returns null
+// when the goal contains no swappable token (caller must ask, not guess).
+const REPEATABLE_APPS = ['chrome', 'edge', 'firefox', 'brave', 'opera', 'arc', 'vscode', 'code',
+  'antigravity', 'notepad', 'calculator', 'paint', 'spotify', 'youtube']
+function modifyRepeat(goal, replacement) {
+  const rep = String(replacement || '').trim()
+  if (!rep || !goal) return null
+  if (REPEATABLE_APPS.some(a => a === rep.toLowerCase())) {
+    // still fine: replacing a *different* app below
+  }
+  for (const app of REPEATABLE_APPS) {
+    if (app === rep.toLowerCase()) continue
+    const re = new RegExp('\\b' + app + '\\b', 'i')
+    if (re.test(goal)) return goal.replace(re, rep)
+  }
+  return null
+}
+
 module.exports = {
   route,
   sites,
   settings,
   searchUrl,
-  normalize
+  normalize,
+  modifyRepeat
 }

@@ -17,7 +17,7 @@ function complete(detail) {
 
 function createWatcher(spec, probes) {
   const type = spec.type
-  const timeoutMs = spec.timeoutMs ?? ({ download: 1800000, file: 1800000, process: 1800000, screen: 600000 }[type] ?? 600000)
+  const timeoutMs = spec.timeoutMs ?? ({ download: 1800000, file: 1800000, process: 1800000, 'app-window': 1800000, screen: 600000 }[type] ?? 600000)
   const intervalMs = spec.intervalMs ?? (type === 'screen' ? 4000 : 1200)
   const signal = spec.signal || null
   let timer = null,
@@ -109,7 +109,17 @@ function createWatcher(spec, probes) {
     return fp !== state.baseline ? complete({ kind: 'screen-change', id: spec.id }) : null
   }
 
-  const pollers = { download: pollDownload, file: pollFile, process: pollProcess, screen: pollScreen }
+  async function pollAppWindow() {
+    const present = await probes.windowPresent(spec.exe)
+    if (present === null || present === undefined) return null
+    if (state.baseline === undefined) { state.baseline = present; return null }
+    // Genuine signal: the application's window existed and is now gone.
+    // Absence from the start proves nothing (app may not have opened yet).
+    return state.baseline === true && present === false ?
+      complete({ kind: 'app-closed', exe: spec.exe }) : null
+  }
+
+  const pollers = { download: pollDownload, file: pollFile, process: pollProcess, screen: pollScreen, 'app-window': pollAppWindow }
   const poll = pollers[type]
   if (!poll) {
     finish({ type: 'error', error: 'Unknown watcher type: ' + type })

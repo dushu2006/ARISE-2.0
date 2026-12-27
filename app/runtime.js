@@ -13,7 +13,8 @@ const {
   sites,
   searchUrl,
   settings,
-  normalize
+  normalize,
+  modifyRepeat
 } = require('./router')
 const {
   complete,
@@ -22,7 +23,8 @@ const {
   prompt
 } = require('./ai')
 const {
-  files
+  files,
+  latestProjectDir
 } = require('./files')
 const {
   ps
@@ -136,6 +138,7 @@ class Runtime {
   constructor(api) {
     Object.assign(this, api);
     this.jobs = new Map();
+    this.recentTargets = []
     this.desktopOwner = null;
     this.ticking = false;
     this.last = null
@@ -242,6 +245,25 @@ class Runtime {
     } catch {
       return false
     }
+  }
+  // Remember recently used windows (most recent first) so references like
+  // "the document I was editing" resolve to a real, verified target.
+  recordVideo(url, query) {
+    try {
+      if (typeof this.store.get !== 'function' || typeof this.store.set !== 'function') return
+      const recent = this.store.get('recentVideos', []) || []
+      this.store.set('recentVideos', [...recent, { url, query: String(query || ''), at: Date.now() }].slice(-10))
+    } catch {}
+  }
+  recordTarget(j) {
+    const t = j?.target
+    if (!t?.exe && !t?.handle) return
+    this.recentTargets = [{
+      exe: t.exe || '',
+      title: t.title || '',
+      handle: t.handle || 0,
+      at: Date.now()
+    }, ...(this.recentTargets || []).filter(x => x.handle !== t.handle)].slice(0, 10)
   }
   async gate(j) {
     while (j.paused) await wait(140, null, {
@@ -420,6 +442,7 @@ class Runtime {
       this.perf?.endTrace(j.id)
       clearTimeout(j.progressTimer)
       j.release?.()
+      this.recordTarget(j)
       this.jobs.delete(j.id);
       this.emit('end', {
         id: j.id
@@ -437,6 +460,16 @@ class Runtime {
           .bindings).action)) throw Error(
         'The target changed. Select the original window or give a new instruction.')
       goal = j.repeated = last.goal
+      step = route(goal, j.target?.scope, j.s.bindings)
+      j.source = 'repeat'
+    }
+    if (step.action === 'repeat-modified') {
+      const last = this.last || (j.s.history ? this.store.get('last', null) : null)
+      if (!last || Date.now() - last.at > 3600000) throw Error('Which task should I repeat with a change?')
+      const modified = modifyRepeat(last.goal, step.value)
+      if (!modified) throw Error('Tell me the full instruction — I could not find which app to change ' +
+        'to ' + step.value + ' in "' + last.goal + '".')
+      goal = j.repeated = modified
       step = route(goal, j.target?.scope, j.s.bindings)
       j.source = 'repeat'
     }
@@ -963,7 +996,52 @@ class Runtime {
         const link = await this.research.video(v, signal);
         signal.throwIfAborted()
         await this.external(link);
+        this.recordVideo(link, v)
         return 'Opened the first YouTube result. Playback depends on browser settings.'
+      }
+      case 'replay-video': {
+        if (s.localOnly) throw Error('Web navigation is disabled in Offline mode.')
+        const recent = (typeof this.store.get === 'function' ? this.store.get('recentVideos', []) : []) || []
+        const last = recent[recent.length - 1]
+        if (!last?.url) throw Error(
+          'I have no record of a video you watched this session. Play one first and I can resume it.')
+        await this.external(last.url)
+        return 'Resuming the video you watched' + (last.query ? ': ' + last.query : '') + '.'
+      }
+      case 'refocus-last': {
+        const docExes = new Set(['winword.exe', 'excel.exe', 'powerpnt.exe', 'code.exe',
+          'antigravity.exe', 'notepad.exe', 'wordpad.exe', 'acrobat.exe', 'photoshop.exe',
+          'gimp.exe', 'mspaint.exe', 'paint.exe'])
+        const hit = (this.recentTargets || []).find(t =>
+          docExes.has(String(t.exe || '').toLowerCase()) ||
+          /\.(docx?|xlsx?|pptx?|py|js|ts|txt|md|pdf)$/i.test(t.title || ''))
+        if (!hit?.exe) throw Error(
+          'I have no record this session of a document you were editing. Open it once and I can bring it back next time.')
+        return this.win.launch(hit.exe.replace(/\.exe$/i, ''), s.manual, signal)
+      }
+      case 'open-project': {
+        const dir = latestProjectDir(v.kind)
+        if (!dir) throw Error('I could not find a recent ' + v.kind + ' project (a folder containing ' +
+          v.kind + ' source files).')
+        return this.win.launch(v.app, s.manual, signal, dir)
+      }
+      case 'watch-command': {
+        if (typeof this.win.spawnWatched !== 'function') throw Error(
+          'Command watching is unavailable on this system.')
+        this.state(j, 'watching', 'Running and watching: ' + v)
+        const pid = this.win.spawnWatched(v, signal)
+        if (!pid) throw Error('The command could not be started.')
+        const watcher = createWatcher({
+          type: 'process',
+          pid,
+          signal,
+          timeoutMs: 1800000
+        }, this.watcherProbes())
+        const result = await watcher.promise
+        if (result.type === 'complete') return 'Command finished: ' + v
+        if (result.type === 'cancelled') throw Error(
+          'Command watch cancelled. The command itself may still be running.')
+        throw Error('Timed out after 30 minutes; the command may still be running, so I will not claim it finished.')
       }
       case 'settings':
         await this.external('ms-settings:' + settings[v]);
@@ -1186,6 +1264,35 @@ class Runtime {
     if (result.type === 'cancelled') throw Error('Screen watch cancelled.')
     throw Error('Timed out after 10 minutes with no verified change. Inactivity alone was not treated as a change.')
   }
+  async watchApp(j, name) {
+    let exe = null
+    try {
+      const rows = typeof this.win.scan === 'function' ? await this.win.scan() : []
+      const wanted = name.toLowerCase()
+      const row = (Array.isArray(rows) ? rows : []).find(r =>
+        String(typeof r === 'string' ? r : (r?.name || r?.label || '')).toLowerCase().includes(wanted))
+      if (row) {
+        const raw = String((typeof row === 'string' ? row : (row.path || row.exe || row.target || row.name)) || '')
+        exe = raw.split(/[\\/]/).filter(Boolean).pop() || null
+        if (exe && !/\.exe$/i.test(exe)) exe = exe.replace(/\s+/g, '') + '.exe'
+      }
+    } catch {}
+    if (!exe) throw Error('I could not find "' + name + '" among installed applications, so I cannot ' +
+      'watch it. Open it first, then ask again.')
+    this.state(j, 'watching', 'Watching ' + name + ' (' + exe + ') for exit')
+    const probes = this.watcherProbes()
+    probes.windowPresent = exeName => this.win.hasWindow(exeName)
+    const watcher = createWatcher({
+      type: 'app-window',
+      exe,
+      signal: j.signal,
+      timeoutMs: 1800000
+    }, probes)
+    const result = await watcher.promise
+    if (result.type === 'complete') return name + ' has closed/finished (its window is gone).'
+    if (result.type === 'cancelled') throw Error('Watch cancelled.')
+    throw Error('Timed out after 30 minutes. ' + name + ' still appears to be running, so I will not claim it finished.')
+  }
   async watch(j, goal) {
     // Genuine-signal watchers first (see app/watchers.js); the UIA
     // generation watcher below remains the path for editor/browser scopes.
@@ -1198,6 +1305,10 @@ class Runtime {
       return this.watchScreen(j, goal)
     if (/\b(process|app|window|program)\b[^.]*\b(close|closes|exit|exits|finish|finished|end|ends)\b/i.test(goal) && j.target?.pid)
       return this.watchProcess(j, goal)
+    const appWatch = /^(?:monitor|watch)\s+(.+?)(?:\s+and\s+|\s+when\s+|$)/i.exec(goal.trim())
+    if (appWatch && /finish|complete|done|closes|exits/i.test(goal) &&
+      typeof this.win?.hasWindow === 'function' && !/\bscreen\b/i.test(appWatch[1]))
+      return this.watchApp(j, appWatch[1].trim())
     const t = j.target
     if (!t || !['vscode', 'gemini', 'chatgpt', 'browser'].includes(t.scope)) throw Error(
       'Select the editor or browser with the active response first.')
